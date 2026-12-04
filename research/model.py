@@ -1,5 +1,6 @@
 """Load reviewed observations and enforce the relationships used in publication."""
 
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from decimal import Decimal
@@ -177,8 +178,10 @@ class EntityLink:
 class Dataset:
     config: dict
     runs: dict = field(default_factory=dict)
+    entity_plans: dict = field(default_factory=dict)
     entities: dict = field(default_factory=dict)
     visits: dict = field(default_factory=dict)
+    followups: dict = field(default_factory=dict)
     reports: dict = field(default_factory=dict)
     cases: dict = field(default_factory=dict)
     alerts: dict = field(default_factory=dict)
@@ -190,6 +193,13 @@ class Dataset:
         while ref in self.entity_links:
             ref = self.entity_links[ref].target
         return ref
+
+    def select_entity(self, ref, country):
+        require(ref in self.entities, f"unknown entity: {ref}")
+        entity_id = self.entity_id(ref)
+        entity = self.entities[entity_id]
+        require(entity.get("country", country) == country, f"clinic {ref} is outside {country}")
+        return entity_id
 
     def active_cases(self):
         return {
@@ -209,36 +219,65 @@ def _register(table, run, record):
     return ref
 
 
-def _validate_run(run, config):
+def _validate_run(run, config, *, candidate=False):
     keys(run, "schema id mode provenance scope",
-         "queries visits entities reports cases case_splits alerts alert_withdrawals entity_links entity_unlinks")
+         "queries visits entities reports cases case_splits alerts alert_withdrawals "
+         "entity_links entity_unlinks progress followups")
     require(type(run["schema"]) is int and run["schema"] == config["schema"], "unsupported run schema")
     value(run["id"], SLUG)
     mode = choices(run["mode"], {"search", "recheck", "reconcile"})
     provenance = run["provenance"]
-    keys(provenance, "operator agent model session protocol base_commit started_at finished_at")
+    keys(provenance, "operator agent model session protocol base_commit started_at finished_at", "workspace")
     for name in ("operator", "agent", "model", "session", "protocol"):
         value(provenance[name])
     value(provenance["base_commit"], re.compile(r"[a-f0-9]{40}\Z"))
+    if "workspace" in provenance:
+        choices(provenance["workspace"], {"clean", "modified"})
     require(instant(provenance["started_at"]) <= instant(provenance["finished_at"]), "run dates reversed")
     scope = run["scope"]
-    keys(scope, "country languages from through focus")
+    keys(scope, "country languages from through focus", "entity plan plan_digest")
     choices(scope["country"], config["countries"])
     languages = [value(lang, LANGUAGE) for lang in items(scope["languages"])]
     require(languages and len(set(languages)) == len(languages), "expected unique scope languages")
     require(day(scope["from"]) <= day(scope["through"]) <= instant(provenance["finished_at"]).date(),
             "invalid scope dates")
     value(scope["focus"])
+    if "entity" in scope:
+        value(scope["entity"])
+        require(mode in {"search", "recheck"}, "entity scope requires search or recheck")
+    has_plan = mode == "search" and "entity" in scope
+    require(has_plan == ("plan" in scope) == ("plan_digest" in scope),
+            "entity search requires both plan and plan_digest")
+    if has_plan:
+        value(scope["plan"], SLUG)
+        value(scope["plan_digest"], TAG)
     allowed = {
-        "search": {"queries", "visits", "entities", "reports"},
-        "recheck": {"visits", "reports"},
-        "reconcile": {"cases", "case_splits", "alerts", "alert_withdrawals", "entity_links", "entity_unlinks"},
+        "search": {"queries", "visits", "entities", "reports", "progress", "followups"},
+        "recheck": {"visits", "entities", "reports"},
+        "reconcile": {"cases", "case_splits", "alerts", "alert_withdrawals",
+                      "entity_links", "entity_unlinks", "followups"},
     }
     require(not (run.keys() - {"schema", "id", "mode", "provenance", "scope", *allowed[mode]}),
             f"unexpected collections for {mode} mode")
-    _validate_queries(run)
+    if "progress" in run:
+        progress = run["progress"]
+        keys(progress, "status reason next", "examined")
+        choices(progress["status"], {"partial", "complete"})
+        value(progress["reason"])
+        require(progress["status"] != "complete" or progress["next"] is None,
+                "complete screening cannot have a next step")
+        if progress["next"] is not None:
+            value(progress["next"])
+        if "examined" in progress:
+            examined = progress["examined"]
+            require(isinstance(examined, dict), "expected an object of examined result counts")
+            for tag, count in examined.items():
+                choices(tag, config["categories"])
+                integer(count)
     required = {"search": ("queries",), "recheck": ("visits",), "reconcile": allowed["reconcile"] - {"case_splits"}}
     require(any(run.get(field) for field in required[mode]), f"empty {mode} run")
+    if mode == "search":
+        _validate_queries(run, config, candidate)
 
 
 def _run_time(run, field):
@@ -246,9 +285,10 @@ def _run_time(run, field):
             "record time outside its run")
 
 
-def _validate_queries(run):
-    for query in items(run.get("queries", [])):
-        keys(query, "resource text language sort at depth status")
+def _validate_queries(run, config, candidate):
+    queries = items(run["queries"])
+    for query in queries:
+        keys(query, "resource text language sort at depth status", "scenario positions exhausted")
         for name in ("resource", "text", "sort"):
             value(query[name])
         choices(query["language"], run["scope"]["languages"])
@@ -257,6 +297,142 @@ def _validate_queries(run):
         integer(query["depth"])
         choices(query["status"], {"read", "empty", "blocked"})
         require((query["depth"] > 0) == (query["status"] == "read"), "query depth disagrees with its status")
+        if "exhausted" in query:
+            require("plan" in run["scope"] and type(query["exhausted"]) is bool and query["status"] == "read",
+                    "exhausted requires a read query in an entity plan")
+    structured = any("positions" in query or "scenario" in query for query in queries)
+    if candidate or structured or "entity" in run["scope"]:
+        require(all("positions" in query and "scenario" in query for query in queries),
+                "search candidate requires result positions and a scenario for each query")
+        require("examined" in run.get("progress", {}), "screening requires progress.examined")
+        require(run["provenance"].get("workspace") == "clean", "screening requires a clean workspace")
+    if not structured:
+        return
+    for query in queries:
+        scenario = choices(query["scenario"], config["categories"])
+        require(scenario in run["progress"]["examined"], "query scenario missing from examined counts")
+        positions = items(query["positions"])
+        require(len(positions) == query["depth"], "query depth disagrees with its positions")
+        ranks = set()
+        for position in positions:
+            keys(position, "rank url outcome visit reason")
+            rank = integer(position["rank"], 1)
+            require(rank not in ranks, "duplicate result rank")
+            ranks.add(rank)
+            require(canonical_url(position["url"]) == position["url"], "position URL is not canonical")
+            choices(position["outcome"], {"read", "partial", "blocked", "gone", "skipped"})
+            value(position["reason"])
+            if position["outcome"] != "skipped" or position["visit"] is not None:
+                value(position["visit"])
+
+
+def plan_query_key(query):
+    return tuple(query[field] for field in ("resource", "text", "language", "sort", "scenario"))
+
+
+def plan_digest(plan):
+    normalized = json.dumps(plan, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+
+
+def _read_entity_plan(path, config):
+    require(path.is_file() and not path.is_symlink(), "expected a regular plan file")
+    plan = read_json(path)
+    keys(plan, "id entity country from through queries")
+    require(value(plan["id"], SLUG) == path.stem, "filename must match the plan ID")
+    value(plan["entity"])
+    choices(plan["country"], config["countries"])
+    require(day(plan["from"]) <= day(plan["through"]), "invalid plan dates")
+    queries = items(plan["queries"])
+    require(queries, "empty entity plan")
+    seen = set()
+    for query in queries:
+        keys(query, "resource text language sort scenario depth")
+        for name in ("resource", "text", "sort"):
+            value(query[name])
+        value(query["language"], LANGUAGE)
+        choices(query["scenario"], config["categories"])
+        integer(query["depth"], 1)
+        key = plan_query_key(query)
+        require(key not in seen, "duplicate planned query")
+        seen.add(key)
+    return plan
+
+
+def _load_entity_scope(data, run):
+    scope = run["scope"]
+    if "entity" not in scope:
+        return
+    entity = data.select_entity(scope["entity"], scope["country"])
+    if "plan" not in scope:
+        return
+    plan = data.entity_plans[choices(scope["plan"], data.entity_plans)]
+    require(scope["plan_digest"] == plan_digest(plan), "entity plan digest disagrees with the saved version")
+    require(all(scope[field] == plan[field] for field in ("country", "from", "through"))
+            and entity == data.select_entity(plan["entity"], plan["country"]),
+            "search scope disagrees with its entity plan")
+    planned = {plan_query_key(query): query["depth"] for query in plan["queries"]}
+    for query in run["queries"]:
+        key = plan_query_key(query)
+        require(key in planned, "search query is outside its entity plan")
+        require(all(position["rank"] <= planned[key] for position in query["positions"]),
+                "search rank exceeds planned depth")
+
+
+def _load_screening(data, run, totals):
+    queries = run.get("queries", [])
+    if not queries or "positions" not in queries[0]:
+        return
+    scope = run["scope"]
+    assignment = ((scope["plan"],) if "plan" in scope else
+                  (scope["country"], tuple(sorted(scope["languages"])), scope["from"], scope["through"], scope["focus"]))
+    examined = totals.setdefault(assignment, Counter())
+    for query in queries:
+        examined[query["scenario"]] += len(query["positions"])
+        for position in query["positions"]:
+            if position["visit"] is None:
+                continue
+            ref = choices(position["visit"], data.visits)
+            visit = data.visits[ref]
+            country = data.runs[ref.split(":")[0]]["scope"]["country"]
+            require(ref.split(":")[0] == run["id"] or position["outcome"] == "skipped",
+                    "only skipped positions can link to a past visit")
+            require(position["url"] == visit["url"] and country == scope["country"]
+                    and position["outcome"] in {visit["status"], "skipped"}, "position and visit disagree")
+    require(examined == Counter(run["progress"]["examined"]), "screening counts disagree with logged positions")
+
+
+def _load_followups(data, run):
+    for followup in items(run.get("followups", [])):
+        keys(followup, "visit reason")
+        ref = choices(followup["visit"], data.visits)
+        owner = data.runs[ref.split(":")[0]]
+        require(owner["scope"]["country"] == run["scope"]["country"], "followup country disagrees with visit")
+        require(data.visits[ref]["status"] in {"partial", "blocked", "gone"},
+                "followup requires a visit with incomplete access")
+        require(ref not in data.followups, "duplicate followup visit")
+        data.followups[ref] = value(followup["reason"])
+
+
+def pending_followups(data):
+    def segment(ref, visit):
+        return data.runs[ref.split(":")[0]]["scope"]["country"], *visit_key(visit)
+
+    latest = {}
+    read_at = {}
+    for ref, visit in data.visits.items():
+        key = segment(ref, visit)
+        if key not in latest or (visit["at"], ref) > (data.visits[latest[key]]["at"], latest[key]):
+            latest[key] = ref
+        if visit["status"] == "read":
+            read_at[key] = max(visit["at"], read_at.get(key, ""))
+    pending = {}
+    for ref, reason in sorted(data.followups.items(), key=lambda item: (data.visits[item[0]]["at"], item[0])):
+        visit = data.visits[ref]
+        key = segment(ref, visit)
+        if read_at.get(key, "") <= visit["at"]:
+            pending[latest[key]] = reason
+    return pending
 
 
 def _load_entity(data, run, entity):
@@ -274,10 +450,16 @@ def _load_entity(data, run, entity):
 
 
 def _load_visit(data, run, visit):
-    keys(visit, "id url at status coverage note", "previous verdict")
+    keys(visit, "id url at status coverage note", "previous verdict recorded_at")
     require(canonical_url(visit["url"]) == visit["url"], "visit URL is not canonical")
     instant(visit["at"])
     _run_time(run, visit["at"])
+    if "recorded_at" in visit:
+        instant(visit["recorded_at"])
+        require(visit["at"] <= visit["recorded_at"], "visit recorded before it was observed")
+        _run_time(run, visit["recorded_at"])
+    elif run.get("queries") and "positions" in run["queries"][0]:
+        raise Invalid("screening visit requires recorded_at")
     choices(visit["status"], {"read", "partial", "blocked", "gone"})
     value(visit["coverage"])
     value(visit["note"])
@@ -291,9 +473,11 @@ def _load_visit(data, run, visit):
                 "recheck country disagrees with the previous run")
         require(scope["from"] <= predecessor["at"][:10] <= scope["through"],
                 "previous visit outside recheck window")
-        choices(visit.get("verdict"), {"same", "changed", "unavailable"})
+        choices(visit.get("verdict"), {"same", "changed", "unavailable", "access_restored"})
         require((visit["verdict"] == "unavailable") == (visit["status"] != "read"),
                 "recheck verdict disagrees with access status")
+        require(visit["verdict"] != "access_restored" or predecessor["status"] != "read",
+                "restored access requires an earlier incomplete visit")
     else:
         require("previous" not in visit and "verdict" not in visit, "only rechecks link to previous visits")
     _register(data.visits, run, visit)
@@ -555,32 +739,50 @@ def require_pilot_path(path):
             "pilot data must stay outside Git checkouts")
 
 
-def load_dataset(config_path, runs_path):
+def load_dataset(config_path, runs_path, *, candidate=None):
     data = Dataset(read_config(config_path))
     require(runs_path.is_dir(), f"missing runs directory: {runs_path}")
     paths = sorted(runs_path.glob("*.json"))
+    plans_path = runs_path.parent / "entity-plans"
     stage = data.config["stage"]
+    if candidate is not None:
+        require(candidate.suffix == ".json", "candidate must have a .json filename")
+        require(not any(path.name == candidate.name for path in paths), "candidate run already exists")
+        paths.append(candidate)
     if stage == "pilot":
         require_pilot_path(config_path.parent)
         require_pilot_path(runs_path)
+        require_pilot_path(plans_path)
+        if candidate is not None:
+            require_pilot_path(candidate)
     require(not paths or stage != "draft", "approve the pilot before adding research runs")
+    if plans_path.exists():
+        require(plans_path.is_dir(), "expected a directory for entity plans")
+    for path in sorted(plans_path.glob("*.json")):
+        try:
+            plan = _read_entity_plan(path, data.config)
+        except ValueError as error:
+            raise Invalid(f"{path.name}: {error}") from error
+        data.entity_plans[plan["id"]] = plan
     batches = []
     for path in paths:
         try:
             require(path.is_file() and not path.is_symlink(), "expected a regular file")
             run = read_json(path)
-            _validate_run(run, data.config)
+            _validate_run(run, data.config, candidate=path == candidate)
             require(path.stem == run["id"], "filename must match the run ID")
         except ValueError as error:
             raise Invalid(f"{path.name}: {error}") from error
         batches.append((run["provenance"]["started_at"], run["id"], run))
     sessions = set()
+    screening_totals = {}
     for _, run_id, run in sorted(batches):
         try:
             session = run["provenance"]["session"]
             require(session not in sessions, "duplicate session")
             sessions.add(session)
             data.runs[run_id] = run
+            _load_entity_scope(data, run)
             for unlink in items(run.get("entity_unlinks", [])):
                 _load_entity_unlink(data, run, unlink)
             for link in items(run.get("entity_links", [])):
@@ -593,10 +795,14 @@ def load_dataset(config_path, runs_path):
             ):
                 for record in items(run.get(name, [])):
                     loader(data, run, record)
+            _load_screening(data, run, screening_totals)
+            _load_followups(data, run)
             _load_case_splits(data, run)
         except ValueError as error:
             raise Invalid(f"{run_id}: {error}") from error
     _validate_active_cases(data)
     _validate_active_alerts(data)
     _validate_active_attribution(data)
+    for plan in data.entity_plans.values():
+        data.select_entity(plan["entity"], plan["country"])
     return data

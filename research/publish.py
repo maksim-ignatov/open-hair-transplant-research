@@ -6,7 +6,8 @@ from pathlib import Path
 import re
 from urllib.parse import quote, urlsplit
 
-from .model import require, visit_key
+from .entity_search import entity_history
+from .model import pending_followups, require, source_key, visit_key
 from .score import case_categories, case_period, outcomes, reporting_period, stale_reports, summarize
 
 
@@ -14,7 +15,10 @@ START = "<!-- research:begin -->"
 END = "<!-- research:end -->"
 KIND = {"clinic": "Клиники", "surgeon": "Хирурги"}
 ACCESS = {"read": "Прочитано", "partial": "Частично", "blocked": "Недоступно", "gone": "Удалено"}
-VERDICTS = {"same": "Без изменений", "changed": "Изменилось", "unavailable": "Недоступно"}
+VERDICTS = {
+    "same": "Без изменений", "changed": "Изменилось", "unavailable": "Недоступно",
+    "access_restored": "Доступ восстановлен",
+}
 DIRECTIONS = {"positive": "Положительное", "mixed": "Смешанное", "negative": "Отрицательное"}
 CATEGORY_FACETS = {
     "method": "Забор",
@@ -175,6 +179,54 @@ def archive_rows(data, accepted, first_year, country_filter, tags, current_resul
                ", ".join(dates), status, case_links(refs))
 
 
+def clinic_catalog(data, country_filter):
+    clinics = [
+        (ref, entity) for ref, entity in data.entities.items()
+        if entity["kind"] == "clinic" and ref == data.entity_id(ref)
+        and (country_filter is None or entity["country"] == country_filter)
+    ]
+    if not clinics:
+        return []
+
+    held_by_report = defaultdict(set)
+    for ref, case in data.active_cases().items():
+        if case["status"] == "hold":
+            for report in case["reports"]:
+                held_by_report[report].add(ref)
+
+    rows = []
+    for ref, clinic in sorted(clinics, key=lambda item: (
+        item[1]["country"], item[1]["name"].casefold(), item[1]["city"].casefold(), item[0],
+    )):
+        country = clinic["country"]
+        history, visits = entity_history(data, ref, country)
+        reports = history["report_refs"]
+        fragments = {source_key(data, data.reports[report]) for report in reports}
+        held = {case for report in reports for case in held_by_report[report]}
+        domains = sorted({urlsplit(data.visits[visit]["url"]).hostname for visit in visits})
+        plans = [
+            link(f"{plan['id']} · {plan['checked_queries']}/{plan['planned_queries']}",
+                 f"data/entity-plans/{plan['id']}.json")
+            for plan in history["plans"]
+        ]
+        rows.append((
+            md(data.config["countries"][country]), subject_name(clinic),
+            str(len(fragments)), str(history["independent_operations"]), str(len(held)),
+            ", ".join(md(domain) for domain in domains) or "—",
+            ", ".join(plans) or "—", (history["last_checked_at"] or "—")[:10],
+            str(len(history["open_followups"])),
+        ))
+    return [
+        "", "### Каталог клиник", "",
+        "Наблюдения считаются по отдельным фрагментам источников и включают упоминания. "
+        "Число независимых операций учитывает принятые эпизоды за весь журнал. "
+        "У каждой версии плана показано число пройденных запросов из запланированных.", "",
+        *table(("Страна", "Клиника (город)", "Наблюдения", "Независимые операции",
+                "Эпизоды на сверке", "Домены источников", "Планы поиска",
+                "Последняя попытка · UTC", "Открытые проверки"), rows),
+    ]
+
+
 def rankings(data, country_filter=None, tags=(), min_score=None):
     config = data.config
     show_scores = config["stage"] in SCORED_STAGES
@@ -226,6 +278,8 @@ def rankings(data, country_filter=None, tags=(), min_score=None):
         "",
         *table(("Страна", "URL", "Случаи в срезе", "История", "Без года"), country_rows),
     ]
+    if not tags and min_score is None:
+        lines.extend(clinic_catalog(data, country_filter))
     categories = category_labels(config)
     if tags:
         lines.extend(("", "Фильтр по всем выбранным признакам · " + ", ".join(md(categories[tag]) for tag in tags)))
@@ -295,6 +349,16 @@ def coverage(data):
     ]
     if not data.runs:
         return "\n".join([*lines, "Прогонов пока нет.", ""])
+    pending = pending_followups(data)
+    if pending:
+        rows = []
+        for ref, reason in sorted(pending.items()):
+            visit = data.visits[ref]
+            run_id = ref.split(":")[0]
+            rows.append((md(data.runs[run_id]["scope"]["country"]), link(ref, f"data/runs/{run_id}.json"),
+                         link(visit["url"], visit["url"]), md(visit["coverage"]), md(reason)))
+        lines.extend(("## Открытые проверки первоисточников", "",
+                      *table(("Страна", "Визит", "URL", "Сегмент", "Причина"), rows), ""))
     for ref, run in sorted(data.runs.items(), key=lambda entry: (entry[1]["provenance"]["started_at"], entry[0]),
                            reverse=True):
         meta = run["provenance"]
@@ -307,6 +371,23 @@ def coverage(data):
             f"{md(meta['agent'])} / {md(meta['model'])} · сеанс {md(meta['session'])} · "
             f"протокол {md(meta['protocol'])} · база `{meta['base_commit'][:12]}`", "",
         ])
+        if meta.get("workspace") == "modified":
+            lines.extend(("В рабочей копии были изменения относительно базового коммита.", ""))
+        elif "progress" in run and "workspace" not in meta:
+            lines.extend(("Состояние рабочей копии в пакете не зафиксировано.", ""))
+        if "progress" in run:
+            progress = run["progress"]
+            status = "Частичный проход по выдаче" if progress["status"] == "partial" else "Просмотр выдачи завершён"
+            lines.extend((f"**{status}.** {md(progress['reason'])}", ""))
+            if progress.get("examined"):
+                counts = ", ".join(f"{md(data.config['categories'][tag])} · {count}"
+                                   for tag, count in sorted(progress["examined"].items()))
+                structured = "positions" in run["queries"][0]
+                label = ("Позиции по подробному журналу участка" if structured
+                         else "Позиции со слов агента, без журнала отдельных результатов")
+                lines.extend((f"{label} · {counts}.", ""))
+            if progress["next"] is not None:
+                lines.extend((f"Продолжение · {md(progress['next'])}", ""))
         queries = run.get("queries", [])
         if queries:
             rows = [

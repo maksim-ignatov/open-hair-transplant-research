@@ -10,9 +10,9 @@ from shutil import copytree
 import sys
 
 from .captions import read_captions
+from .entity_search import entity_history, latest_visits
 from .model import (
     author_tag, canonical_url, day, load_dataset, pending_followups, read_config, require, require_pilot_path,
-    visit_key,
 )
 from .publish import END, START, category_labels, rankings, render, sensitivity_report
 from .score import possible_links, stale_reports
@@ -41,6 +41,9 @@ def parser():
     recheck.add_argument("--through", type=day)
     recheck.add_argument("--pending", action="store_true", help="plan only unresolved source checks")
     recheck.add_argument("--url", type=canonical_url)
+    for command in (search, recheck):
+        command.add_argument("--entity", metavar="ID", help="select an existing clinic or surgeon by full ID")
+        command.add_argument("--plan", metavar="ID", help="show only this version of the entity coverage plan")
     commands.add_parser("reconcile", help="list pending evidence, overlaps and stale supports")
     validate = commands.add_parser("validate", help="validate all research inputs")
     validate.add_argument("--candidate", type=Path, help="check one additional JSON package without saving it")
@@ -64,25 +67,26 @@ def parser():
     return cli
 
 
-def coverage_plan(data, args):
+def coverage_plan(data, args, entity_refs=None):
     pending = pending_followups(data) if getattr(args, "pending", False) else None
     refs = pending if pending is not None else data.visits
     matches = []
     for ref in refs:
         visit = data.visits[ref]
         run = data.runs[ref.split(":")[0]]
-        if run["scope"]["country"] != args.country or (args.url and visit["url"] != args.url):
+        if (run["scope"]["country"] != args.country or (args.url and visit["url"] != args.url)
+                or (entity_refs is not None and ref not in entity_refs)):
             continue
         if args.command == "recheck" and pending is None and not (args.start <= day(visit["at"][:10]) <= args.through):
             continue
-        match = {"ref": ref, **visit}
+        matches.append(ref)
+    visits = []
+    for ref in latest_visits(data, matches):
+        match = {"ref": ref, **data.visits[ref]}
         if pending is not None:
             match["followup_reason"] = pending[ref]
-        matches.append(match)
-    latest = {}
-    for visit in sorted(matches, key=lambda visit: (visit["at"], visit["ref"]), reverse=True):
-        latest.setdefault(visit_key(visit), visit)
-    return list(latest.values())
+        visits.append(match)
+    return visits
 
 
 def show(value):
@@ -99,6 +103,7 @@ def init_pilot(source, directory):
     config["stage"] = "pilot"
     directory.mkdir(mode=0o700)
     (directory / "data/runs").mkdir(parents=True)
+    (directory / "data/entity-plans").mkdir()
     (directory / "checkpoints").mkdir()
     (directory / "data/methodology.json").write_text(
         json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8",
@@ -141,10 +146,15 @@ def main(argv=None):
                     require(args.start is not None and args.through is not None,
                             "recheck requires --pending or both --from and --through")
                     require(args.start <= args.through, "recheck window is reversed")
+            require(args.plan is None or args.entity is not None, "--plan requires --entity")
+            summary, refs = {}, None
+            if args.entity is not None:
+                summary, refs = entity_history(data, args.entity, args.country, args.plan)
             show({
                 "stage": data.config["stage"],
                 "instructions": f"methodology/modes/{args.command}.md",
-                "visits": coverage_plan(data, args),
+                "visits": coverage_plan(data, args, refs),
+                **summary,
             })
         elif args.command == "reconcile":
             cases = data.active_cases()

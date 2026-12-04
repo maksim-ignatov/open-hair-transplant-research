@@ -117,12 +117,7 @@ def report_weight(data, ref, profile):
     return profile[report["basis"]] * modifier
 
 
-def summarize(data, contributions, profile, *, match_cross_platform=None):
-    """Score one cohort with a weight profile and an optional linkage override."""
-    config = data.config
-    weights = config["weights"][profile]
-    if match_cross_platform is None:
-        match_cross_platform = profile == "strict"
+def independent_groups(data, contributions, *, match_cross_platform=False):
     parents = list(range(len(contributions)))
 
     def root(index):
@@ -132,24 +127,34 @@ def summarize(data, contributions, profile, *, match_cross_platform=None):
         return index
 
     first_seen = {}
-    weighted = []
     for index, contribution in enumerate(contributions):
-        weight = max(report_weight(data, ref, weights) for ref in contribution.reports)
-        if not weight:
-            continue
-        weighted.append((index, contribution.direction, weight))
         for key in independence_keys(data, contribution, conservative=match_cross_platform):
             parents[root(index)] = root(first_seen.setdefault(key, index))
 
     groups = defaultdict(list)
-    for index, direction, weight in weighted:
-        groups[root(index)].append((direction, weight))
+    for index, contribution in enumerate(contributions):
+        groups[root(index)].append(contribution)
+    return groups.values()
+
+
+def summarize(data, contributions, profile, *, match_cross_platform=None):
+    """Score one cohort with a weight profile and an optional linkage override."""
+    config = data.config
+    weights = config["weights"][profile]
+    if match_cross_platform is None:
+        match_cross_platform = profile == "strict"
+    weighted = {}
+    for contribution in contributions:
+        weight = max(report_weight(data, ref, weights) for ref in contribution.reports)
+        if weight:
+            weighted[contribution] = weight
+    groups = independent_groups(data, list(weighted), match_cross_platform=match_cross_platform)
     count = dict.fromkeys(DIRECTIONS, 0)
     weight_sum = signed_sum = Decimal(0)
-    for group in groups.values():
-        directions = {direction for direction, _ in group}
+    for group in groups:
+        directions = {contribution.direction for contribution in group}
         direction = directions.pop() if len(directions) == 1 else "mixed"
-        weight = max(weight for _, weight in group)
+        weight = max(weighted[contribution] for contribution in group)
         count[direction] += 1
         weight_sum += weight
         signed_sum += weight * DIRECTIONS[direction]

@@ -178,6 +178,7 @@ class EntityLink:
 class Dataset:
     config: dict
     runs: dict = field(default_factory=dict)
+    entity_plans: dict = field(default_factory=dict)
     entities: dict = field(default_factory=dict)
     visits: dict = field(default_factory=dict)
     followups: dict = field(default_factory=dict)
@@ -192,6 +193,13 @@ class Dataset:
         while ref in self.entity_links:
             ref = self.entity_links[ref].target
         return ref
+
+    def select_entity(self, ref, country):
+        require(ref in self.entities, f"unknown entity: {ref}")
+        entity_id = self.entity_id(ref)
+        entity = self.entities[entity_id]
+        require(entity.get("country", country) == country, f"clinic {ref} is outside {country}")
+        return entity_id
 
     def active_cases(self):
         return {
@@ -227,13 +235,22 @@ def _validate_run(run, config, *, candidate=False):
         choices(provenance["workspace"], {"clean", "modified"})
     require(instant(provenance["started_at"]) <= instant(provenance["finished_at"]), "run dates reversed")
     scope = run["scope"]
-    keys(scope, "country languages from through focus")
+    keys(scope, "country languages from through focus", "entity plan plan_digest")
     choices(scope["country"], config["countries"])
     languages = [value(lang, LANGUAGE) for lang in items(scope["languages"])]
     require(languages and len(set(languages)) == len(languages), "expected unique scope languages")
     require(day(scope["from"]) <= day(scope["through"]) <= instant(provenance["finished_at"]).date(),
             "invalid scope dates")
     value(scope["focus"])
+    if "entity" in scope:
+        value(scope["entity"])
+        require(mode in {"search", "recheck"}, "entity scope requires search or recheck")
+    has_plan = mode == "search" and "entity" in scope
+    require(has_plan == ("plan" in scope) == ("plan_digest" in scope),
+            "entity search requires both plan and plan_digest")
+    if has_plan:
+        value(scope["plan"], SLUG)
+        value(scope["plan_digest"], TAG)
     allowed = {
         "search": {"queries", "visits", "entities", "reports", "progress", "followups"},
         "recheck": {"visits", "entities", "reports"},
@@ -271,7 +288,7 @@ def _run_time(run, field):
 def _validate_queries(run, config, candidate):
     queries = items(run["queries"])
     for query in queries:
-        keys(query, "resource text language sort at depth status", "scenario positions")
+        keys(query, "resource text language sort at depth status", "scenario positions exhausted")
         for name in ("resource", "text", "sort"):
             value(query[name])
         choices(query["language"], run["scope"]["languages"])
@@ -280,8 +297,11 @@ def _validate_queries(run, config, candidate):
         integer(query["depth"])
         choices(query["status"], {"read", "empty", "blocked"})
         require((query["depth"] > 0) == (query["status"] == "read"), "query depth disagrees with its status")
+        if "exhausted" in query:
+            require("plan" in run["scope"] and type(query["exhausted"]) is bool and query["status"] == "read",
+                    "exhausted requires a read query in an entity plan")
     structured = any("positions" in query or "scenario" in query for query in queries)
-    if candidate or structured:
+    if candidate or structured or "entity" in run["scope"]:
         require(all("positions" in query and "scenario" in query for query in queries),
                 "search candidate requires result positions and a scenario for each query")
         require("examined" in run.get("progress", {}), "screening requires progress.examined")
@@ -306,12 +326,66 @@ def _validate_queries(run, config, candidate):
                 value(position["visit"])
 
 
+def plan_query_key(query):
+    return tuple(query[field] for field in ("resource", "text", "language", "sort", "scenario"))
+
+
+def plan_digest(plan):
+    normalized = json.dumps(plan, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+
+
+def _read_entity_plan(path, config):
+    require(path.is_file() and not path.is_symlink(), "expected a regular plan file")
+    plan = read_json(path)
+    keys(plan, "id entity country from through queries")
+    require(value(plan["id"], SLUG) == path.stem, "filename must match the plan ID")
+    value(plan["entity"])
+    choices(plan["country"], config["countries"])
+    require(day(plan["from"]) <= day(plan["through"]), "invalid plan dates")
+    queries = items(plan["queries"])
+    require(queries, "empty entity plan")
+    seen = set()
+    for query in queries:
+        keys(query, "resource text language sort scenario depth")
+        for name in ("resource", "text", "sort"):
+            value(query[name])
+        value(query["language"], LANGUAGE)
+        choices(query["scenario"], config["categories"])
+        integer(query["depth"], 1)
+        key = plan_query_key(query)
+        require(key not in seen, "duplicate planned query")
+        seen.add(key)
+    return plan
+
+
+def _load_entity_scope(data, run):
+    scope = run["scope"]
+    if "entity" not in scope:
+        return
+    entity = data.select_entity(scope["entity"], scope["country"])
+    if "plan" not in scope:
+        return
+    plan = data.entity_plans[choices(scope["plan"], data.entity_plans)]
+    require(scope["plan_digest"] == plan_digest(plan), "entity plan digest disagrees with the saved version")
+    require(all(scope[field] == plan[field] for field in ("country", "from", "through"))
+            and entity == data.select_entity(plan["entity"], plan["country"]),
+            "search scope disagrees with its entity plan")
+    planned = {plan_query_key(query): query["depth"] for query in plan["queries"]}
+    for query in run["queries"]:
+        key = plan_query_key(query)
+        require(key in planned, "search query is outside its entity plan")
+        require(all(position["rank"] <= planned[key] for position in query["positions"]),
+                "search rank exceeds planned depth")
+
+
 def _load_screening(data, run, totals):
     queries = run.get("queries", [])
     if not queries or "positions" not in queries[0]:
         return
     scope = run["scope"]
-    assignment = (scope["country"], tuple(sorted(scope["languages"])), scope["from"], scope["through"], scope["focus"])
+    assignment = ((scope["plan"],) if "plan" in scope else
+                  (scope["country"], tuple(sorted(scope["languages"])), scope["from"], scope["through"], scope["focus"]))
     examined = totals.setdefault(assignment, Counter())
     for query in queries:
         examined[query["scenario"]] += len(query["positions"])
@@ -669,6 +743,7 @@ def load_dataset(config_path, runs_path, *, candidate=None):
     data = Dataset(read_config(config_path))
     require(runs_path.is_dir(), f"missing runs directory: {runs_path}")
     paths = sorted(runs_path.glob("*.json"))
+    plans_path = runs_path.parent / "entity-plans"
     stage = data.config["stage"]
     if candidate is not None:
         require(candidate.suffix == ".json", "candidate must have a .json filename")
@@ -677,9 +752,18 @@ def load_dataset(config_path, runs_path, *, candidate=None):
     if stage == "pilot":
         require_pilot_path(config_path.parent)
         require_pilot_path(runs_path)
+        require_pilot_path(plans_path)
         if candidate is not None:
             require_pilot_path(candidate)
     require(not paths or stage != "draft", "approve the pilot before adding research runs")
+    if plans_path.exists():
+        require(plans_path.is_dir(), "expected a directory for entity plans")
+    for path in sorted(plans_path.glob("*.json")):
+        try:
+            plan = _read_entity_plan(path, data.config)
+        except ValueError as error:
+            raise Invalid(f"{path.name}: {error}") from error
+        data.entity_plans[plan["id"]] = plan
     batches = []
     for path in paths:
         try:
@@ -698,6 +782,7 @@ def load_dataset(config_path, runs_path, *, candidate=None):
             require(session not in sessions, "duplicate session")
             sessions.add(session)
             data.runs[run_id] = run
+            _load_entity_scope(data, run)
             for unlink in items(run.get("entity_unlinks", [])):
                 _load_entity_unlink(data, run, unlink)
             for link in items(run.get("entity_links", [])):
@@ -718,4 +803,6 @@ def load_dataset(config_path, runs_path, *, candidate=None):
     _validate_active_cases(data)
     _validate_active_alerts(data)
     _validate_active_attribution(data)
+    for plan in data.entity_plans.values():
+        data.select_entity(plan["entity"], plan["country"])
     return data

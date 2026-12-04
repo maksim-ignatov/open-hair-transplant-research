@@ -76,6 +76,160 @@ class ResearchTest(unittest.TestCase):
                       self.cli("report", "--country", "TR", "--tag", "area:hairline", "--tag", "goal:primary").stdout)
         self.assertIn("60.0", self.cli("report", "--country", "TR", "--tag", "donor:unknown").stdout)
 
+    def test_entity_search_links_legacy_reports_and_filters_by_operation_country(self):
+        entity = f"{SEARCH}:surgeon"
+        args = ("--entity", entity)
+        legacy = json.loads(self.cli("search", "--country", "TR", *args).stdout)
+        self.assertEqual(legacy["entity"]["resolved_id"], entity)
+        self.assertEqual(len(legacy["report_refs"]), 4)
+        self.assertEqual(len(legacy["visits"]), 3)
+        self.assertEqual(legacy["queries"], [])
+        self.assertEqual(legacy["plans"], [])
+        self.assertEqual(legacy["independent_operations"], 3)
+        self.assertIsNone(legacy["last_rechecked_at"])
+
+        ru = self.screening()
+        ru["followups"] = [{"visit": f"{ru['id']}:thread", "reason": "Check operator attribution."}]
+        observation = report("ru", ru, "thread", "forum-ru", "d" * 64)
+        observation.update(language="ru", targets=[{"entity": entity, "role": "operator"}])
+        ru["reports"] = [observation]
+        self.put(ru)
+        history = json.loads(self.cli("search", "--country", "RU", *args).stdout)
+        self.assertEqual(history["report_refs"], [f"{ru['id']}:ru"])
+        self.assertEqual([query["run"] for query in history["queries"]], [ru["id"]])
+        self.assertIsNone(history["queries"][0]["entity"])
+        self.assertEqual(history["plans"], [])
+        self.assertEqual(history["independent_operations"], 0)
+        pending = json.loads(self.cli("recheck", "--country", "RU", "--pending", *args).stdout)
+        self.assertEqual([visit["ref"] for visit in pending["visits"]], [f"{ru['id']}:thread"])
+        dated = json.loads(self.cli("recheck", "--country", "TR", *args,
+                                    "--from", "2026-12-01", "--through", "2026-12-04").stdout)
+        self.assertNotIn(f"{ru['id']}:thread", {visit["ref"] for visit in dated["visits"]})
+        self.assertEqual(len(dated["visits"]), 3)
+
+    def test_entity_search_rejects_unknown_id_and_wrong_clinic_country(self):
+        unknown = self.cli("search", "--country", "TR", "--entity", "missing", check=False)
+        self.assertIn("unknown entity: missing", unknown.stderr)
+        wrong_country = self.cli("recheck", "--country", "RU", "--pending",
+                                 "--entity", f"{SEARCH}:clinic", check=False)
+        self.assertIn("outside RU", wrong_country.stderr)
+
+    def test_entity_plan_from_merged_id_to_local_summary(self):
+        original = f"{SEARCH}:surgeon"
+        current = f"{SEARCH}:canonical"
+        first = self.get(SEARCH)
+        first["entities"].append({**first["entities"][1], "id": "canonical"})
+        self.put(first)
+        merge = batch("2026-12-04-merge-entity", "reconcile")
+        merge["entity_links"] = [{"from": original, "into": current, "reason": "Same fictional person."}]
+        self.put(merge)
+        review = self.get(REVIEW)
+        for case in review["cases"][:2]:
+            case["dependencies"] = ["shared-fictional-source"]
+        self.put(review)
+
+        legacy = self.screening("2026-12-04-structured-history")
+        legacy["scope"].update(country="TR", focus="broad search")
+        observation = report("legacy", legacy, "thread", "synthetic", "d" * 64)
+        observation["language"] = "ru"
+        legacy["reports"] = [observation]
+        self.put(legacy)
+
+        run = self.screening("2026-12-05-target-search")
+        scope = run["scope"]
+        scope.update(country="TR", entity=original)
+        query = run["queries"][0]
+        planned = {key: query[key] for key in ("resource", "text", "language", "sort", "scenario")}
+        plan = {
+            "id": "target-v1", "entity": current, "country": "TR", "from": scope["from"], "through": scope["through"],
+            "queries": [
+                {**planned, "depth": 3},
+                {**planned, "text": "empty search", "depth": 1},
+                {**planned, "resource": "Blocked forum", "depth": 1},
+                {**planned, "resource": "Another forum", "depth": 1},
+            ],
+        }
+        plans = self.runs.parent / "entity-plans"
+        plans.mkdir()
+        plan_path = plans / "target-v1.json"
+        write_json(plan_path, plan)
+        args = ("--country", "TR", "--entity", original, "--plan", plan["id"])
+        before = json.loads(self.cli("search", *args).stdout)
+        self.assertEqual(before["entity"]["requested_id"], original)
+        self.assertEqual(before["entity"]["resolved_id"], current)
+        self.assertEqual(len(before["report_refs"]), 5)
+        self.assertEqual([query["run"] for query in before["queries"]], [legacy["id"]])
+        version = before["plans"][0]
+        self.assertEqual(version["remaining_queries"], 4)
+        self.assertIsNone(version["last_checked_at"])
+        self.assertEqual(version["queries"][0]["remaining_ranks"], [1, 2, 3])
+
+        scope.update(plan=plan["id"], plan_digest=version["digest"])
+        run["queries"].extend(
+            {**params, "depth": 0, "at": query["at"], "positions": [], "status": status}
+            for params, status in zip(plan["queries"][1:3], ("empty", "blocked"))
+        )
+        previous = f"{run['id']}:thread"
+        run["followups"] = [{"visit": previous, "reason": "Check the original post."}]
+        checkpoint = self.root / f"{run['id']}.json"
+        write_json(checkpoint, run)
+        self.cli("validate", "--candidate", str(checkpoint))
+        self.put(run)
+
+        search = json.loads(self.cli("search", *args).stdout)
+        self.assertEqual({item["entity"] for item in search["queries"] if item["run"] == run["id"]}, {original})
+        version = search["plans"][0]
+        self.assertEqual(version["checked_queries"], 1)
+        self.assertEqual(version["remaining_queries"], 3)
+        self.assertEqual([item["status"] for item in version["queries"]], ["partial", "checked", "blocked", "pending"])
+        self.assertEqual(version["queries"][0]["remaining_ranks"], [2, 3])
+        self.assertEqual(version["unavailable_visits"][0]["ref"], previous)
+        self.assertEqual(version["last_checked_at"], query["at"])
+        selected = json.loads(self.cli("recheck", *args, "--pending").stdout)["visits"]
+        self.assertEqual([visit["ref"] for visit in selected], [previous])
+
+        followup = batch("2026-12-06-target-recheck", "recheck", {
+            "entity": original, "from": "2026-12-05", "through": "2026-12-05",
+        })
+        followup["visits"] = [{
+            **run["visits"][0], "id": "restored", "at": followup["provenance"]["started_at"],
+            "status": "read", "previous": previous, "verdict": "access_restored",
+        }]
+        del followup["visits"][0]["recorded_at"]
+        self.put(followup)
+
+        continued = self.screening("2026-12-07-target-continuation")
+        continued["scope"] = {**scope, "entity": current, "focus": "continuation"}
+        rank = {**query["positions"][0], "rank": 2, "visit": None, "outcome": "skipped"}
+        continued["queries"][0]["positions"] = [rank]
+        continued["queries"][0]["exhausted"] = True
+        continued["visits"] = []
+        continued["progress"]["examined"]["goal:primary"] = 2
+        self.put(continued)
+        self.cli("validate")
+        self.cli("build")
+        self.cli("build", "--check")
+        summary = json.loads(self.cli("recheck", *args, "--pending").stdout)
+        self.assertEqual(summary["visits"], [])
+        self.assertEqual(summary["open_followups"], [])
+        self.assertEqual(summary["last_rechecked_at"], followup["visits"][0]["at"])
+        self.assertEqual(summary["independent_operations"], 2)
+        self.assertEqual(summary["plans"][0]["unavailable_visits"], [])
+        self.assertEqual(summary["plans"][0]["checked_queries"], 2)
+        self.assertEqual(summary["plans"][0]["queries"][0]["checked_ranks"], [1, 2])
+        self.assertEqual(summary["plans"][0]["queries"][0]["remaining_ranks"], [])
+        self.assertEqual(summary["plans"][0]["last_checked_at"], continued["queries"][0]["at"])
+
+        write_json(plans / "target-v2.json", {**plan, "id": "target-v2"})
+        versions = json.loads(self.cli("search", "--country", "TR", "--entity", current).stdout)["plans"]
+        self.assertEqual([(item["id"], item["checked_queries"]) for item in versions],
+                         [("target-v1", 2), ("target-v2", 0)])
+
+        plan["queries"][3]["depth"] = 2
+        write_json(plan_path, plan)
+        changed = self.cli("validate", check=False)
+        self.assertIn("entity plan digest disagrees", changed.stderr)
+
     def screening(self, identifier="2026-12-04-ru-02-interrupted"):
         run = batch(identifier, "search", {
             "country": "RU", "languages": ["ru"], "focus": "RU-02",

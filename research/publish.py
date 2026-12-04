@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 from urllib.parse import quote, urlsplit
 
-from .model import require, visit_key
+from .model import pending_followups, require, visit_key
 from .score import case_categories, case_period, outcomes, reporting_period, stale_reports, summarize
 
 
@@ -14,7 +14,10 @@ START = "<!-- research:begin -->"
 END = "<!-- research:end -->"
 KIND = {"clinic": "Клиники", "surgeon": "Хирурги"}
 ACCESS = {"read": "Прочитано", "partial": "Частично", "blocked": "Недоступно", "gone": "Удалено"}
-VERDICTS = {"same": "Без изменений", "changed": "Изменилось", "unavailable": "Недоступно"}
+VERDICTS = {
+    "same": "Без изменений", "changed": "Изменилось", "unavailable": "Недоступно",
+    "access_restored": "Доступ восстановлен",
+}
 DIRECTIONS = {"positive": "Положительное", "mixed": "Смешанное", "negative": "Отрицательное"}
 CATEGORY_FACETS = {
     "method": "Забор",
@@ -295,6 +298,16 @@ def coverage(data):
     ]
     if not data.runs:
         return "\n".join([*lines, "Прогонов пока нет.", ""])
+    pending = pending_followups(data)
+    if pending:
+        rows = []
+        for ref, reason in sorted(pending.items()):
+            visit = data.visits[ref]
+            run_id = ref.split(":")[0]
+            rows.append((md(data.runs[run_id]["scope"]["country"]), link(ref, f"data/runs/{run_id}.json"),
+                         link(visit["url"], visit["url"]), md(visit["coverage"]), md(reason)))
+        lines.extend(("## Открытые проверки первоисточников", "",
+                      *table(("Страна", "Визит", "URL", "Сегмент", "Причина"), rows), ""))
     for ref, run in sorted(data.runs.items(), key=lambda entry: (entry[1]["provenance"]["started_at"], entry[0]),
                            reverse=True):
         meta = run["provenance"]
@@ -307,6 +320,23 @@ def coverage(data):
             f"{md(meta['agent'])} / {md(meta['model'])} · сеанс {md(meta['session'])} · "
             f"протокол {md(meta['protocol'])} · база `{meta['base_commit'][:12]}`", "",
         ])
+        if meta.get("workspace") == "modified":
+            lines.extend(("В рабочей копии были изменения относительно базового коммита.", ""))
+        elif "progress" in run and "workspace" not in meta:
+            lines.extend(("Состояние рабочей копии в пакете не зафиксировано.", ""))
+        if "progress" in run:
+            progress = run["progress"]
+            status = "Частичный проход по выдаче" if progress["status"] == "partial" else "Просмотр выдачи завершён"
+            lines.extend((f"**{status}.** {md(progress['reason'])}", ""))
+            if progress.get("examined"):
+                counts = ", ".join(f"{md(data.config['categories'][tag])} · {count}"
+                                   for tag, count in sorted(progress["examined"].items()))
+                structured = "positions" in run["queries"][0]
+                label = ("Позиции по подробному журналу участка" if structured
+                         else "Позиции со слов агента, без журнала отдельных результатов")
+                lines.extend((f"{label} · {counts}.", ""))
+            if progress["next"] is not None:
+                lines.extend((f"Продолжение · {md(progress['next'])}", ""))
         queries = run.get("queries", [])
         if queries:
             rows = [

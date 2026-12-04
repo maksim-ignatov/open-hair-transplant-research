@@ -10,7 +10,10 @@ from shutil import copytree
 import sys
 
 from .captions import read_captions
-from .model import author_tag, canonical_url, day, load_dataset, read_config, require, require_pilot_path, visit_key
+from .model import (
+    author_tag, canonical_url, day, load_dataset, pending_followups, read_config, require, require_pilot_path,
+    visit_key,
+)
 from .publish import END, START, category_labels, rankings, render, sensitivity_report
 from .score import possible_links, stale_reports
 
@@ -32,13 +35,15 @@ def parser():
     search = commands.add_parser("search", help="inspect previous coverage before a new search")
     search.add_argument("--country", required=True)
     search.add_argument("--url", type=canonical_url)
-    recheck = commands.add_parser("recheck", help="plan rechecks by original visit date, inclusive in UTC")
+    recheck = commands.add_parser("recheck", help="plan rechecks from the queue or by visit date in UTC")
     recheck.add_argument("--country", required=True)
-    recheck.add_argument("--from", dest="start", type=day, required=True)
-    recheck.add_argument("--through", type=day, required=True)
+    recheck.add_argument("--from", dest="start", type=day)
+    recheck.add_argument("--through", type=day)
+    recheck.add_argument("--pending", action="store_true", help="plan only unresolved source checks")
     recheck.add_argument("--url", type=canonical_url)
     commands.add_parser("reconcile", help="list pending evidence, overlaps and stale supports")
-    commands.add_parser("validate", help="validate all research inputs")
+    validate = commands.add_parser("validate", help="validate all research inputs")
+    validate.add_argument("--candidate", type=Path, help="check one additional JSON package without saving it")
     pilot = commands.add_parser("init-pilot", help="create an empty local pilot workspace outside Git")
     pilot.add_argument("directory", type=Path)
     build = commands.add_parser("build", help="publish Markdown locally from validated inputs")
@@ -60,17 +65,22 @@ def parser():
 
 
 def coverage_plan(data, args):
+    pending = pending_followups(data) if getattr(args, "pending", False) else None
+    refs = pending if pending is not None else data.visits
     matches = []
-    for ref, visit in data.visits.items():
+    for ref in refs:
+        visit = data.visits[ref]
         run = data.runs[ref.split(":")[0]]
         if run["scope"]["country"] != args.country or (args.url and visit["url"] != args.url):
             continue
-        if args.command == "recheck" and not (args.start <= day(visit["at"][:10]) <= args.through):
+        if args.command == "recheck" and pending is None and not (args.start <= day(visit["at"][:10]) <= args.through):
             continue
-        matches.append({"ref": ref, **visit})
-    matches.sort(key=lambda visit: (visit["at"], visit["ref"]), reverse=True)
+        match = {"ref": ref, **visit}
+        if pending is not None:
+            match["followup_reason"] = pending[ref]
+        matches.append(match)
     latest = {}
-    for visit in matches:
+    for visit in sorted(matches, key=lambda visit: (visit["at"], visit["ref"]), reverse=True):
         latest.setdefault(visit_key(visit), visit)
     return list(latest.values())
 
@@ -89,6 +99,7 @@ def init_pilot(source, directory):
     config["stage"] = "pilot"
     directory.mkdir(mode=0o700)
     (directory / "data/runs").mkdir(parents=True)
+    (directory / "checkpoints").mkdir()
     (directory / "data/methodology.json").write_text(
         json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8",
     )
@@ -118,12 +129,18 @@ def main(argv=None):
             return 0
 
         root = args.root
-        data = load_dataset(root / "data/methodology.json", root / "data/runs")
+        candidate = args.candidate if args.command == "validate" else None
+        data = load_dataset(root / "data/methodology.json", root / "data/runs", candidate=candidate)
         if getattr(args, "country", None):
             require(args.country in data.config["countries"], f"unknown country: {args.country}")
         if args.command in {"search", "recheck"}:
             if args.command == "recheck":
-                require(args.start <= args.through, "recheck window is reversed")
+                if args.pending:
+                    require(args.start is None and args.through is None, "--pending and a date window are exclusive")
+                else:
+                    require(args.start is not None and args.through is not None,
+                            "recheck requires --pending or both --from and --through")
+                    require(args.start <= args.through, "recheck window is reversed")
             show({
                 "stage": data.config["stage"],
                 "instructions": f"methodology/modes/{args.command}.md",
@@ -147,7 +164,9 @@ def main(argv=None):
                 **possible_links(data),
             })
         elif args.command == "validate":
-            print(f"Valid: {len(data.runs)} runs, {len(data.reports)} reports, {len(data.active_cases())} active cases")
+            prefix = "Valid snapshot with candidate" if candidate is not None else "Valid"
+            print(f"{prefix}: {len(data.runs)} runs, {len(data.reports)} reports, "
+                  f"{len(data.active_cases())} active cases")
         elif args.command == "build":
             changed = render(data, root, args.check)
             print(", ".join(changed) if changed else "Generated files are current")

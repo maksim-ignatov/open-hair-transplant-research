@@ -76,6 +76,140 @@ class ResearchTest(unittest.TestCase):
                       self.cli("report", "--country", "TR", "--tag", "area:hairline", "--tag", "goal:primary").stdout)
         self.assertIn("60.0", self.cli("report", "--country", "TR", "--tag", "donor:unknown").stdout)
 
+    def screening(self, identifier="2026-12-04-ru-02-interrupted"):
+        run = batch(identifier, "search", {
+            "country": "RU", "languages": ["ru"], "focus": "RU-02",
+            "from": "2024-12-01", "through": "2026-11-30",
+        })
+        run["provenance"]["workspace"] = "clean"
+        stamp = run["provenance"]["started_at"]
+        url = "https://forum-ru.example/thread"
+        run["queries"] = [{
+            "resource": "Synthetic forum", "text": "primary case", "language": "ru",
+            "sort": "new", "at": stamp, "depth": 1, "status": "read",
+            "scenario": "goal:primary", "positions": [{
+                "rank": 1, "url": url, "outcome": "partial",
+                "visit": f"{identifier}:thread", "reason": "The original post is unavailable.",
+            }],
+        }]
+        run["visits"] = [{
+            "id": "thread", "url": url, "at": stamp, "recorded_at": stamp,
+            "status": "partial", "coverage": "posts 1–10", "note": "Synthetic segment.",
+        }]
+        run["progress"] = {
+            "status": "partial", "reason": "Остановка по команде пользователя.",
+            "next": "Продолжить с posts 11–20.", "examined": {"goal:primary": 1, "goal:repair": 0},
+        }
+        return run
+
+    def test_partial_checkpoint_is_checked_before_it_appears_in_coverage(self):
+        run = self.screening()
+        path = self.root / "checkpoints" / f"{run['id']}.json"
+        path.parent.mkdir()
+        write_json(path, run)
+
+        # Candidate validation reads the same inputs without adding a completed run.
+        preview = self.cli("validate", "--candidate", str(path)).stdout
+        self.assertIn("Valid snapshot with candidate: 4 runs", preview)
+        self.assertTrue(path.exists())
+        destination = self.runs / path.name
+        self.assertFalse(destination.exists())
+        self.assertEqual(json.loads(self.cli("search", "--country", "RU").stdout)["visits"], [])
+
+        path.replace(destination)
+        self.cli("build")
+        coverage = (self.root / "COVERAGE.md").read_text()
+        self.assertIn("Частичный проход", coverage)
+        self.assertIn("Продолжить с posts 11–20.", coverage)
+        self.assertIn("Первичная операция · 1", coverage)
+        self.assertIn("Исправление предыдущей операции · 0", coverage)
+        write_json(path, run)
+        collision = self.cli("validate", "--candidate", str(path), check=False)
+        self.assertNotEqual(collision.returncode, 0)
+        self.assertIn("candidate run already exists", collision.stderr)
+
+    def test_candidate_rejects_unsubstantiated_screening_and_impossible_cursor(self):
+        run = self.screening()
+        path = self.root / f"{run['id']}.json"
+        query = run["queries"][0]
+        position = query["positions"][0]
+        progress = run["progress"]
+        for record, field, bad_value, error in (
+            (progress, "status", "complete", "complete screening cannot have a next step"),
+            (progress, "examined", {"goal:primary": 20, "goal:repair": 0}, "screening counts disagree"),
+            (query, "depth", 20, "query depth disagrees with its positions"),
+            (position, "url", "https://forum-ru.example/another", "position and visit disagree"),
+            (position, "outcome", "read", "position and visit disagree"),
+            (run["visits"][0], "recorded_at", "2026-12-04T10:59:59Z", "recorded before it was observed"),
+            (run["provenance"], "workspace", "modified", "screening requires a clean workspace"),
+        ):
+            with self.subTest(field=field, bad_value=bad_value):
+                original = record[field]
+                record[field] = bad_value
+                write_json(path, run)
+                result = self.cli("validate", "--candidate", str(path), check=False)
+                record[field] = original
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(error, result.stderr)
+        query["depth"] = 2
+        query["positions"].append(position)
+        write_json(path, run)
+        self.assertIn("duplicate result rank", self.cli("validate", "--candidate", str(path), check=False).stderr)
+        del query["positions"], query["scenario"]
+        write_json(path, run)
+        result = self.cli("validate", "--candidate", str(path), check=False)
+        self.assertIn("search candidate requires result positions", result.stderr)
+
+    def test_screening_counts_include_saved_packages_of_the_same_assignment(self):
+        first = self.screening()
+        self.put(first)
+        second = self.screening("2026-12-05-ru-02-resumed")
+        path = self.root / f"{second['id']}.json"
+        write_json(path, second)
+        self.assertIn("screening counts disagree", self.cli("validate", "--candidate", str(path), check=False).stderr)
+        second["progress"]["examined"]["goal:primary"] = 2
+        write_json(path, second)
+        self.cli("validate", "--candidate", str(path))
+
+    def test_pending_followup_survives_unavailable_recheck_and_closes_after_read(self):
+        first = self.screening()
+        first["progress"].update(status="complete", next=None)
+        ref = f"{first['id']}:thread"
+        self.put(first)
+        audit = batch("2026-12-05-ru-audit", "reconcile", first["scope"])
+        audit["followups"] = [{"visit": ref, "reason": "Find the original post."}]
+        self.put(audit)
+        args = ("recheck", "--country", "RU", "--pending")
+        self.assertEqual(json.loads(self.cli(*args).stdout)["visits"][0]["ref"], ref)
+        self.cli("build")
+        self.assertIn("Find the original post.", (self.root / "COVERAGE.md").read_text())
+        recheck_scope = {"country": "RU", "languages": ["ru"], "from": "2026-12-04", "through": "2026-12-05"}
+        unavailable = batch("2026-12-05-ru-recheck", "recheck", recheck_scope)
+        stamp = unavailable["provenance"]["started_at"]
+        unavailable["visits"] = [{
+            **first["visits"][0], "at": stamp, "recorded_at": stamp, "status": "blocked",
+            "previous": ref, "verdict": "unavailable",
+        }]
+        self.put(unavailable)
+        ref = f"{unavailable['id']}:thread"
+        self.assertEqual(json.loads(self.cli(*args).stdout)["visits"][0]["ref"], ref)
+        success = batch("2026-12-06-ru-recheck", "recheck", recheck_scope)
+        stamp = success["provenance"]["started_at"]
+        success["visits"] = [{
+            **unavailable["visits"][0], "at": stamp, "recorded_at": stamp, "status": "read",
+            "previous": ref, "verdict": "access_restored",
+        }]
+        success["entities"] = [{
+            "id": "clinic", "kind": "clinic", "name": "Imaginary clinic", "aliases": [],
+            "country": "RU", "city": "Imaginary city",
+        }]
+        source = report("original", success, "thread", "forum-ru", "a" * 64)
+        source.update(language="ru", targets=[{"entity": f"{success['id']}:clinic", "role": "facility"}])
+        success["reports"] = [source]
+        self.put(success)
+        self.assertEqual(json.loads(self.cli(*args).stdout)["visits"], [])
+        self.assertIn(f"{success['id']}:original", json.loads(self.cli("reconcile").stdout)["pending_reports"])
+
     def test_repeats_and_reweighting(self):
         signal = self.score()
         self.assertEqual((signal.positive, signal.negative, signal.score), (2, 1, 60))
@@ -391,6 +525,7 @@ class ResearchTest(unittest.TestCase):
             self.cli("init-pilot", str(workspace), root=REPO)
             self.assertEqual(json.loads((workspace / "data/methodology.json").read_text())["stage"], "pilot")
             self.assertEqual(list((workspace / "data/runs").iterdir()), [])
+            self.assertTrue((workspace / "checkpoints").is_dir())
             self.assertTrue((workspace / "methodology/scoring.md").is_file())
             self.assertNotEqual(self.cli("init-pilot", str(workspace), check=False, root=REPO).returncode, 0)
 

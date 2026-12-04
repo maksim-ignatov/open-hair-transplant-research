@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "version": "0.2",
-  "stage": "draft",
+  "stage": "profiles",
   "current_window_years": 5,
   "report_as_of": null,
   "countries": {

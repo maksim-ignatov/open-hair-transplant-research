@@ -1,0 +1,57 @@
+{
+  "schema": 1,
+  "version": "0.2",
+  "stage": "draft",
+  "current_window_years": 5,
+  "report_as_of": null,
+  "countries": {
+    "RU": "Россия",
+    "TR": "Турция"
+  },
+  "categories": {
+    "method:fue": "Забор FUE",
+    "method:fut": "Забор FUT",
+    "implantation:implanter": "Имплантация имплантером",
+    "implantation:premade-sites": "Имплантация в заранее созданные каналы",
+    "area:hairline": "Передняя линия",
+    "area:midscalp": "Средняя зона",
+    "area:crown": "Макушка",
+    "area:beard": "Борода",
+    "area:eyebrow": "Брови",
+    "goal:primary": "Первичная операция",
+    "goal:repair": "Исправление предыдущей операции",
+    "goal:density": "Увеличение плотности",
+    "donor:scalp": "Донорская зона головы",
+    "donor:beard": "Забор из бороды",
+    "donor:body": "Забор с тела",
+    "complexity:scar": "Работа с рубцом",
+    "complexity:limited-donor": "Ограниченная донорская зона"
+  },
+  "aspects": {
+    "result": {"label": "Сообщаемый результат", "min_followup_months": 12},
+    "recovery": {"label": "Сообщаемое восстановление", "min_followup_months": 0},
+    "care": {"label": "Опыт общения и сопровождения", "min_followup_months": 0}
+  },
+  "weights": {
+    "baseline": {
+      "documented_patient_case": 1.0,
+      "patient_followup": 0.65,
+      "firsthand_patient": 0.35,
+      "provider": 0,
+      "secondary": 0,
+      "official_record": 0
+    },
+    "strict": {
+      "documented_patient_case": 1.0,
+      "patient_followup": 0.35,
+      "firsthand_patient": 0.15,
+      "provider": 0,
+      "secondary": 0,
+      "official_record": 0
+    }
+  },
+  "source_multipliers": {},
+  "minimum_independent_groups": 3,
+  "minimum_total_weight": 1.5,
+  "prior_weight": 2
+}

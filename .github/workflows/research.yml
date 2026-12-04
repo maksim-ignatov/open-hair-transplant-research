@@ -1,0 +1,94 @@
+name: Research
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.11'
+      - name: Verify that research packages are append-only
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          changed="$(git diff --name-only --no-renames --diff-filter=DMRTUXB "$BASE_SHA"...HEAD -- ':(glob)data/runs/*.json')"
+          if [ -n "$changed" ]; then
+            printf 'Existing packages must be superseded through a new run. Changed files:\n%s\n' "$changed"
+            exit 1
+          fi
+      - name: Keep research packages and methodology changes in separate PRs
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          new_runs="$(git diff --name-only --no-renames --diff-filter=A "$BASE_SHA"...HEAD -- ':(glob)data/runs/*.json')"
+          methodology="$(git diff --name-only "$BASE_SHA"...HEAD -- data/methodology.json methodology/ research/ AGENTS.md .github/workflows/research.yml)"
+          if [ -n "$new_runs" ] && [ -n "$methodology" ]; then
+            printf 'Review research packages and methodology in separate PRs. Methodology changes:\n%s\n' "$methodology"
+            exit 1
+          fi
+      - run: python -m research validate
+      - run: python -m unittest discover -s tests
+      - run: python -m research build
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: github.event_name == 'pull_request'
+        with:
+          name: research-preview
+          path: |
+            README.md
+            COVERAGE.md
+            EVIDENCE.md
+            RISKS.md
+            data/methodology.json
+            methodology/
+
+  publish:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: validate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: research-publish-main
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: main
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.11'
+      - name: Rebuild reports on the current main branch
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          for attempt in 1 2 3; do
+            git fetch origin main
+            git switch --detach FETCH_HEAD
+            python -m unittest discover -s tests
+            python -m research build
+            git add -- README.md COVERAGE.md EVIDENCE.md RISKS.md
+            if git diff --cached --quiet; then
+              exit 0
+            fi
+            git commit -m 'rebuild research reports'
+            if git push origin HEAD:refs/heads/main; then
+              exit 0
+            fi
+          done
+          exit 1

@@ -1,0 +1,475 @@
+import json
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+
+from fixtures import RECHECK, REPO, REVIEW, SEARCH, SECOND_SEARCH, batch, decision, populate, report, write_json
+from research.model import Invalid, author_tag, canonical_url, load_dataset
+from research.score import outcomes, summarize
+
+
+class ResearchTest(unittest.TestCase):
+    def setUp(self):
+        workspace = TemporaryDirectory()
+        self.addCleanup(workspace.cleanup)
+        self.root = Path(workspace.name)
+        populate(self.root)
+        self.config = self.root / "data/methodology.json"
+        self.runs = self.root / "data/runs"
+
+    def cli(self, *args, logs=None, check=True, root=None):
+        result = subprocess.run(
+            [sys.executable, "-m", "research", "--root", str(root or self.root), *args],
+            cwd=REPO, capture_output=True, text=True, input=logs,
+        )
+        if check:
+            self.assertEqual(result.returncode, 0, result.stderr)
+        return result
+
+    def get(self, identifier):
+        return json.loads((self.runs / f"{identifier}.json").read_text(encoding="utf-8"))
+
+    def put(self, run):
+        write_json(self.runs / f"{run['id']}.json", run)
+
+    def score(self, profile="baseline", entity="clinic", category="all"):
+        data = load_dataset(self.config, self.runs)
+        row = ("TR", category, f"{SEARCH}:{entity}", "result")
+        return summarize(data, outcomes(data).get(row, []), profile)
+
+    def recheck(self, verdict, number=1):
+        run = batch(RECHECK, "recheck", {"from": "2026-12-01", "through": "2026-12-02"})
+        prior = self.get(SEARCH)["visits"][number - 1]
+        run["visits"] = [{
+            **prior, "id": "checked", "at": run["provenance"]["started_at"],
+            "previous": f"{SEARCH}:{prior['id']}", "verdict": verdict,
+            "status": "gone" if verdict == "unavailable" else "read",
+        }]
+        return run
+
+    def test_four_modes_and_repeatable_publication(self):
+        search = json.loads(self.cli("search", "--country", "TR", "--url",
+                                    "https://forum1.example/thread/17?utm_source=feed").stdout)
+        self.assertEqual([visit["ref"] for visit in search["visits"]], [f"{SECOND_SEARCH}:repeat"])
+        recheck = json.loads(self.cli("recheck", "--country", "TR", "--from", "2026-12-01",
+                                     "--through", "2026-12-01").stdout)
+        self.assertEqual(len(recheck["visits"]), 4)
+        reconcile = json.loads(self.cli("reconcile").stdout)
+        self.assertEqual(reconcile["pending_reports"], [])
+        self.assertEqual(reconcile["same_source"], [[f"{SEARCH}:one", f"{SECOND_SEARCH}:repeat"]])
+        self.assertEqual(len(reconcile["cross_platform_handle"]), 1)
+
+        self.assertIn("3 active cases", self.cli("validate").stdout)
+        self.assertNotEqual(self.cli("build", "--check", check=False).returncode, 0)
+        self.cli("build")
+        output = (self.root / "README.md").read_text()
+        self.assertIn("60.0", output)
+        self.assertIn("Клиники", output)
+        self.assertIn("Хирурги", output)
+        self.assertEqual(self.cli("build", "--check").stdout.strip(), "Generated files are current")
+        self.assertIn("fixture-owner", (self.root / "COVERAGE.md").read_text())
+        self.assertIn("1400 EUR · 2024-01-15 · 2200 графтов", (self.root / "EVIDENCE.md").read_text())
+        self.assertIn("Официальное ограничение", (self.root / "RISKS.md").read_text())
+        self.assertIn("Выбранные признаки",
+                      self.cli("report", "--country", "TR", "--tag", "area:hairline", "--tag", "goal:primary").stdout)
+        self.assertIn("60.0", self.cli("report", "--country", "TR", "--tag", "donor:unknown").stdout)
+
+    def test_repeats_and_reweighting(self):
+        signal = self.score()
+        self.assertEqual((signal.positive, signal.negative, signal.score), (2, 1, 60))
+        self.assertEqual(self.score(entity="surgeon"), signal)
+        self.assertEqual(self.score("strict").count, 2)
+        self.assertIsNone(self.score("strict").score)
+
+        config = json.loads(self.config.read_text())
+        config["source_multipliers"]["forum1.example"] = 0.25
+        write_json(self.config, config)
+        self.assertEqual(str(round(self.score().score, 1)), "52.9")
+        config["source_multipliers"].clear()
+        config["weights"]["baseline"]["documented_patient_case"] = 0.5
+        write_json(self.config, config)
+        self.assertEqual(str(round(self.score().score, 1)), "57.1")
+        for profile in config["weights"].values():
+            profile["documented_patient_case"] = 0
+        write_json(self.config, config)
+        self.assertEqual(self.score().count, 0)
+        self.assertIsNone(self.score().score)
+
+    def test_sensitivity_compares_weights_and_author_linkage_independently(self):
+        source = self.get(SEARCH)
+        source["reports"][1]["basis"] = "patient_followup"
+        self.put(source)
+
+        result = self.cli("report", "--sensitivity", "--country", "TR", "--tag", "area:hairline").stdout
+        self.assertIn("Порог балла · от 3 групп и веса 1.5", result)
+        self.assertIn("Передняя линия", result)
+        self.assertIn("| 57.0 · 3 / 2.65 | 54.0 (-3.0) · 3 / 2.35 | "
+                      "— ↓ снят · 2 / 2.00 | — ↓ снят · 2 / 2.00 |", result)
+        self.assertEqual(result.count("Сообщаемый результат"), 2)
+        self.assertNotIn("Вымышленная клиника", self.cli("report", "--sensitivity", "--country", "RU").stdout)
+
+        config = json.loads(self.config.read_text())
+        config["stage"] = "profiles"
+        write_json(self.config, config)
+        rejection = self.cli("report", "--sensitivity", check=False)
+        self.assertNotEqual(rejection.returncode, 0)
+        self.assertIn("score sensitivity is available in pilot and ratings stages", rejection.stderr)
+
+    def test_old_clinic_results_and_undated_cases_remain_visible_without_a_current_score(self):
+        review = self.get(REVIEW)
+        for case in review["cases"]:
+            case["procedure_year"] = 2019
+        review["cases"][1]["procedure_year"] = None
+        self.put(review)
+        self.put(self.recheck("same"))
+
+        self.assertEqual(self.score().count, 0)
+        self.assertIsNone(self.score().score)
+        self.cli("build")
+        readme = (self.root / "README.md").read_text()
+        self.assertIn("| 0 | 2 | 1 |", readme)
+        self.assertIn("История и случаи без года", readme)
+        self.assertIn("2019, неизвестен | — · нет данных в срезе", readme)
+        self.assertIn("EVIDENCE.md#case-2026-12-03-review-tr--one", readme)
+        self.assertIn("год операции 2019 · история", (self.root / "EVIDENCE.md").read_text())
+        self.assertNotIn("Вымышленная клиника", self.cli("report", "--country", "RU").stdout)
+
+    def test_freshness_window_uses_the_operation_year_and_can_advance_without_a_run(self):
+        review = self.get(REVIEW)
+        for case in review["cases"]:
+            case["procedure_year"] = 2022
+        self.put(review)
+        self.assertEqual(self.score().score, 60)
+
+        config = json.loads(self.config.read_text())
+        config["report_as_of"] = "2027-01-01"
+        write_json(self.config, config)
+        self.assertIsNone(self.score().score)
+        result = self.cli("report", "--country", "TR").stdout
+        self.assertIn("Срез на 2027-01-01 · UTC", result)
+        self.assertIn("2022 | — · нет данных в срезе", result)
+
+    def test_external_clinic_ranking_is_a_lead_and_cannot_support_a_score(self):
+        previous_score = self.score()
+        package = self.get(SEARCH)
+        package["visits"].append({
+            "id": "rankings", "url": "https://www.youtube.com/watch?v=Synthetic01",
+            "at": package["provenance"]["started_at"], "status": "read",
+            "coverage": "video 00:00–03:00", "note": "Imaginary ranking.",
+        })
+        lead = report("rankings", package, "rankings", "youtube", "e" * 64, locator="00:30")
+        lead.update(
+            basis="secondary", followup_months=None, summary="An invented author's ranking of clinics.",
+            video={"from_seconds": 30, "through_seconds": 45, "track": "manual", "verified_audio": False},
+        )
+        for target in lead["targets"]:
+            target["role"] = "mentioned"
+        package["reports"].append(lead)
+        self.put(package)
+        self.assertEqual(self.score(), previous_score)
+
+        review = self.get(REVIEW)
+        first = review["cases"][0]
+        first["reports"].append(f"{SEARCH}:rankings")
+        first["conclusions"][0]["supports"].append(f"{SEARCH}:rankings")
+        self.put(review)
+        with self.assertRaisesRegex(Invalid, "support is ineligible for outcome scoring"):
+            self.score()
+
+    def test_same_platform_and_manual_dependence_reduce_count(self):
+        source = self.get(SEARCH)
+        source["reports"][1]["author"]["platform"] = "forum-one"
+        self.put(source)
+        self.assertEqual(self.score().count, 2)
+        review = self.get(REVIEW)
+        review["cases"][0]["dependencies"] = ["related-episode"]
+        review["cases"][2]["dependencies"] = ["related-episode"]
+        self.put(review)
+        signal = self.score()
+        self.assertEqual((signal.count, signal.mixed, signal.weight), (1, 1, 1))
+
+    def test_duplicate_decision_requires_supersession(self):
+        duplicate = batch("2026-12-04-duplicate", "reconcile")
+        duplicate["cases"] = [decision("repeat", [f"{SECOND_SEARCH}:repeat"], "positive")]
+        self.put(duplicate)
+        with self.assertRaisesRegex(Invalid, "overlapping case decisions"):
+            self.score()
+
+        duplicate["cases"][0]["supersedes"] = [f"{REVIEW}:one"]
+        with self.assertRaisesRegex(Invalid, "historical report references"):
+            self.put(duplicate)
+            self.score()
+        duplicate["cases"][0]["reports"].append(f"{SEARCH}:one")
+        self.put(duplicate)
+        self.assertEqual(self.score().count, 3)
+
+        concurrent = batch("2026-12-05-duplicate", "reconcile")
+        concurrent["cases"] = duplicate["cases"]
+        self.put(concurrent)
+        with self.assertRaisesRegex(Invalid, "case already superseded"):
+            self.score()
+
+    def test_recheck_suspends_stale_support_then_new_review_restores_it(self):
+        run = self.recheck("changed")
+        run["reports"] = [report("replacement", run, "checked", "forum-one", "a" * 64)]
+        self.put(run)
+        self.assertEqual(self.score().count, 2)
+        stale = json.loads(self.cli("reconcile").stdout)["stale_reports"]
+        self.assertIn(f"{SEARCH}:one", stale)
+        self.assertIn(f"{SECOND_SEARCH}:repeat", stale)
+        self.assertNotIn(f"{RECHECK}:replacement", stale)
+
+        correction = batch("2026-12-05-correction", "reconcile")
+        correction["cases"] = [
+            decision("updated", [f"{RECHECK}:replacement", f"{SEARCH}:one", f"{SECOND_SEARCH}:repeat"],
+                     "mixed", {"supersedes": [f"{REVIEW}:one"]})
+        ]
+        self.put(correction)
+        signal = self.score()
+        self.assertEqual((signal.count, signal.mixed, signal.score), (3, 1, 50))
+
+    def test_case_merge_can_be_split_without_losing_reports_or_history(self):
+        first_reports = [f"{SEARCH}:one", f"{SECOND_SEARCH}:repeat"]
+        second_reports = [f"{SEARCH}:two"]
+        merge = batch("2026-12-04-merge-cases", "reconcile")
+        merge["cases"] = [decision("merged", first_reports + second_reports, "positive",
+                                   {"supersedes": [f"{REVIEW}:one", f"{REVIEW}:two"]})]
+        self.put(merge)
+        self.assertEqual(self.score().count, 2)
+
+        split = batch("2026-12-05-split-cases", "reconcile")
+        split["cases"] = [decision("first", first_reports[:1], "positive"),
+                          decision("second", second_reports, "positive")]
+        split["case_splits"] = [{
+            "previous": f"{merge['id']}:merged",
+            "replacements": [f"{split['id']}:first", f"{split['id']}:second"],
+            "reason": "Fixture review established two separate operations.",
+        }]
+        self.put(split)
+        with self.assertRaisesRegex(Invalid, "reassign every report"):
+            self.score()
+
+        split["cases"][0]["reports"] = first_reports
+        self.put(split)
+        self.assertEqual(self.score().score, 60)
+        self.cli("build")
+        history = (self.root / "EVIDENCE.md").read_text()
+        self.assertIn('name="case-2026-12-04-merge-cases--merged"', history)
+        self.assertIn("#case-2026-12-05-split-cases--first", history)
+        self.assertIn("#case-2026-12-05-split-cases--second", history)
+
+        concurrent = batch("2026-12-06-stale-split", "reconcile")
+        concurrent["cases"] = split["cases"]
+        concurrent["case_splits"] = split["case_splits"]
+        self.put(concurrent)
+        with self.assertRaisesRegex(Invalid, "case already superseded"):
+            self.score()
+
+    def test_official_record_is_required_and_stale_alert_marked_uncertain(self):
+        run = self.get(REVIEW)
+        run["alerts"][0]["source"] = f"{SEARCH}:one"
+        self.put(run)
+        with self.assertRaisesRegex(Invalid, "dated official record"):
+            self.score()
+        run["alerts"][0]["source"] = f"{SEARCH}:notice"
+        self.put(run)
+        self.put(self.recheck("unavailable", number=4))
+        self.cli("build")
+        self.assertIn("Статус уточняется", (self.root / "RISKS.md").read_text())
+
+    def test_validation_rejects_draft_data_and_unproven_surgeon_role(self):
+        config = json.loads(self.config.read_text())
+        config["stage"] = "draft"
+        write_json(self.config, config)
+        self.assertIn("approve the pilot", self.cli("validate", check=False).stderr)
+        config["stage"] = "pilot"
+        write_json(self.config, config)
+        source = self.get(SEARCH)
+        source["reports"][0]["targets"][1]["role"] = "mentioned"
+        self.put(source)
+        self.assertIn("does not establish the required role", self.cli("validate", check=False).stderr)
+
+    def test_entity_alias_resolves_existing_evidence(self):
+        first = self.get(SEARCH)
+        first["entities"].append(
+            {"id": "other-name", "kind": "surgeon", "name": "Сверенное имя", "aliases": []})
+        self.put(first)
+        review = self.get(REVIEW)
+        review["entity_links"] = [{"from": f"{SEARCH}:surgeon", "into": f"{SEARCH}:other-name",
+                                   "reason": "Synthetic confirmed identity."}]
+        self.put(review)
+        self.assertEqual(self.score(entity="other-name").score, 60)
+        self.assertEqual(self.score(entity="surgeon").count, 0)
+
+    def test_entity_unlink_rechecks_outcomes_and_official_risks_before_publication(self):
+        first = self.get(SEARCH)
+        first["entities"].append({**first["entities"][0], "id": "other-clinic", "name": "Другая клиника"})
+        self.put(first)
+        clinic = f"{SEARCH}:clinic"
+        other = f"{SEARCH}:other-clinic"
+        review = self.get(REVIEW)
+        review["entity_links"] = [{"from": clinic, "into": other, "reason": "Synthetic mistaken merge."}]
+        review["cases"][0]["conclusions"][0]["entity"] = other
+        review["alerts"][0]["entity"] = other
+        self.put(review)
+        self.assertEqual(self.score(entity="other-clinic").score, 60)
+        active_links = json.loads(self.cli("reconcile").stdout)["active_entity_links"]
+        self.assertEqual(active_links, [{"from": clinic, "into": other, "run": REVIEW}])
+        self.cli("build")
+        risks = self.root / "RISKS.md"
+        before = risks.read_text()
+        self.assertIn("Другая клиника", before)
+
+        correction = batch("2026-12-04-unlink-clinic", "reconcile")
+        correction["entity_unlinks"] = [{"from": clinic, "previous": REVIEW, "reason": "Distinct facilities."}]
+        self.put(correction)
+        failure = self.cli("build", check=False)
+        self.assertNotEqual(failure.returncode, 0)
+        self.assertIn(f"case {REVIEW}:one needs attribution review", failure.stderr)
+        self.assertEqual(risks.read_text(), before)
+
+        replacement = review["cases"][0]
+        replacement["supersedes"] = [f"{REVIEW}:one"]
+        replacement["conclusions"][0]["entity"] = clinic
+        correction["cases"] = [replacement]
+        self.put(correction)
+        with self.assertRaisesRegex(Invalid, f"alert {REVIEW}:notice needs attribution review"):
+            self.score()
+
+        correction["alert_withdrawals"] = [{"previous": f"{REVIEW}:notice", "reason": "Wrong facility."}]
+        self.put(correction)
+        self.assertEqual(self.score().score, 60)
+        self.assertEqual(self.score(entity="other-clinic").count, 0)
+        self.assertEqual(json.loads(self.cli("reconcile").stdout)["pending_reports"], [])
+        self.cli("build")
+        self.assertNotIn("Официальное ограничение", risks.read_text())
+        self.assertIn(f"{REVIEW}:notice", risks.read_text())
+
+        correction["alerts"] = [{**review["alerts"][0], "entity": clinic, "reason": "Source attribution corrected."}]
+        self.put(correction)
+        self.cli("build")
+        self.assertIn("| Вымышленная клиника | TR | Официальное ограничение |", risks.read_text())
+        self.assertNotIn("Другая клиника", risks.read_text())
+
+    def test_stale_unlink_cannot_remove_a_newer_connection(self):
+        source = self.get(SEARCH)
+        origin = f"{SEARCH}:surgeon"
+        target = f"{SEARCH}:other-name"
+        source["entities"].append({"id": "other-name", "kind": "surgeon", "name": "Другой хирург", "aliases": []})
+        self.put(source)
+
+        link = {"from": origin, "into": target, "reason": "Synthetic selected identity."}
+        review = self.get(REVIEW)
+        review["entity_links"] = [link]
+        self.put(review)
+        unlink = {"from": origin, "previous": REVIEW, "reason": "Synthetic correction."}
+        correction = batch("2026-12-04-replace-link", "reconcile")
+        correction["entity_unlinks"] = [unlink]
+        correction["entity_links"] = [link]
+        self.put(correction)
+        self.assertEqual(self.score(entity="other-name").score, 60)
+
+        stale = batch("2026-12-05-stale-unlink", "reconcile")
+        stale["entity_unlinks"] = [unlink]
+        self.put(stale)
+        with self.assertRaisesRegex(Invalid, f"entity link for {origin} no longer matches {REVIEW}"):
+            self.score()
+
+        unlink["previous"] = correction["id"]
+        self.put(stale)
+        self.assertEqual(self.score().score, 60)
+        self.assertEqual(self.score(entity="other-name").count, 0)
+
+    def test_pilot_workspace_initialization_and_git_boundary(self):
+        with TemporaryDirectory() as tmp:
+            workspace = Path(tmp) / "pilot"
+            incomplete = self.cli("init-pilot", str(workspace), check=False)
+            self.assertIn("containing the methodology", incomplete.stderr)
+            self.assertFalse(workspace.exists())
+            self.cli("init-pilot", str(workspace), root=REPO)
+            self.assertEqual(json.loads((workspace / "data/methodology.json").read_text())["stage"], "pilot")
+            self.assertEqual(list((workspace / "data/runs").iterdir()), [])
+            self.assertTrue((workspace / "methodology/scoring.md").is_file())
+            self.assertNotEqual(self.cli("init-pilot", str(workspace), check=False, root=REPO).returncode, 0)
+
+        # A linked Git worktree uses a file instead of a directory for this marker.
+        (self.root / ".git").touch()
+        error = self.cli("validate", check=False)
+        self.assertIn("outside Git checkouts", error.stderr)
+        error = self.cli("init-pilot", str(self.root / "pilot"), check=False)
+        self.assertIn("outside Git checkouts", error.stderr)
+        self.assertFalse((self.root / "pilot").exists())
+
+    def test_public_profiles_and_ratings_are_distinct_stages(self):
+        config = json.loads(self.config.read_text())
+        config["stage"] = "profiles"
+        write_json(self.config, config)
+        self.put(self.recheck("same"))
+        self.cli("build")
+        readme = (self.root / "README.md").read_text()
+        self.assertIn("Домены источников", readme)
+        self.assertIn("| 3 | 3 | 2026-12-04 |", readme)
+        self.assertNotIn("60.0", readme)
+        self.assertNotIn("60.0", self.cli("report", "--country", "TR").stdout)
+        profiles = self.cli("report", "--min-score", "60", check=False)
+        self.assertIn("available in pilot and ratings stages", profiles.stderr)
+        config["stage"] = "ratings"
+        write_json(self.config, config)
+        passed = self.cli("report", "--country", "TR", "--tag", "area:hairline", "--min-score", "60")
+        self.assertIn("60.0", passed.stdout)
+        rejected = self.cli("report", "--country", "TR", "--min-score", "60.1")
+        self.assertNotIn("Вымышленный хирург", rejected.stdout)
+        self.assertIn("По выбранному порогу подходящих строк нет", rejected.stdout)
+        self.assertNotEqual(self.cli("report", "--min-score", "NaN", check=False).returncode, 0)
+
+    def test_entity_merge_and_case_correction_can_share_one_batch(self):
+        first = self.get(SEARCH)
+        first["entities"].append(
+            {"id": "other-name", "kind": "surgeon", "name": "Сверенное имя", "aliases": []})
+        self.put(first)
+        correction = batch("2026-12-04-entity-correction", "reconcile")
+        correction["entity_links"] = [{"from": f"{SEARCH}:surgeon", "into": f"{SEARCH}:other-name",
+                                       "reason": "Synthetic confirmed identity."}]
+        replacement = self.get(REVIEW)["cases"][0]
+        replacement["supersedes"] = [f"{REVIEW}:one"]
+        replacement["conclusions"][1]["entity"] = f"{SEARCH}:other-name"
+        correction["cases"] = [replacement]
+        self.put(correction)
+        self.assertEqual(self.score(entity="other-name").score, 60)
+
+    def test_video_card_records_only_the_media_reviewed(self):
+        package = self.get(SEARCH)
+        package["visits"][0]["url"] = "https://www.youtube.com/watch?v=Synthetic01"
+        package["reports"][0]["basis"] = "patient_followup"
+        package["reports"][0]["video"] = {
+            "from_seconds": 10, "through_seconds": 45, "track": "manual", "verified_audio": False,
+        }
+        self.put(package)
+        self.cli("build")
+        card = (self.root / "EVIDENCE.md").read_text()
+        self.assertIn("Synthetic01&t=10s", card)
+        self.assertIn("прочитаны субтитры", card)
+        self.assertNotIn("проверен звук", card)
+        self.assertNotIn("просмотрены кадры", card)
+        package["reports"][0]["video"].update(verified_audio=True, verified_visual=True)
+        self.put(package)
+        self.cli("build")
+        self.assertIn("прочитаны субтитры, проверен звук, просмотрены кадры",
+                      (self.root / "EVIDENCE.md").read_text())
+
+    def test_local_captions_and_normalization(self):
+        vtt = self.root / "fake.vtt"
+        vtt.write_text("WEBVTT\n\nNOTE Synthetic\n\n00:00.000 --> 00:01.000\nFirst\n\n"
+                       "02:10.123 --> 02:12.000 align:start\n<v Speaker>Synthetic &amp; timed\n")
+        cues = json.loads(self.cli("captions", str(vtt), "--from", "130", "--through", "131").stdout)
+        self.assertEqual(cues, [{"start_ms": 130123, "end_ms": 132000, "text": "Synthetic & timed"}])
+        srt = self.root / "fake.srt"
+        srt.write_text("1\n00:00:05,000 --> 00:00:06,100\nOne synthetic cue.\n")
+        self.assertEqual(json.loads(self.cli("captions", str(srt)).stdout)[0]["end_ms"], 6100)
+        self.assertEqual(self.cli("author-tag", logs="@Ｅxample\n").stdout.strip(), author_tag("example"))
+        self.assertEqual(canonical_url("https://youtu.be/Synthetic01?t=12&si=demo"),
+                         "https://www.youtube.com/watch?v=Synthetic01")
+        with self.assertRaisesRegex(Invalid, "access credentials"):
+            canonical_url("https://forum1.example/thread/17?token=synthetic")

@@ -76,6 +76,55 @@ class ResearchTest(unittest.TestCase):
                       self.cli("report", "--country", "TR", "--tag", "area:hairline", "--tag", "goal:primary").stdout)
         self.assertIn("60.0", self.cli("report", "--country", "TR", "--tag", "donor:unknown").stdout)
 
+    def test_clinic_catalog_keeps_sparse_clinics_visible_and_counts_distinct_evidence(self):
+        first = self.get(SEARCH)
+        clinic = first["entities"][0]
+        first["entities"].extend([
+            {**clinic, "id": "small", "name": "Небольшая клиника"},
+            {**clinic, "id": "old", "name": "Старое название"},
+            {**clinic, "id": "unsearched", "name": "Клиника без наблюдений"},
+        ])
+        first["visits"].append({
+            **first["visits"][0], "id": "lead", "url": "https://lead.example/thread", "status": "partial",
+        })
+        lead = report("lead", first, "lead", "lead-forum", "d" * 64)
+        lead["targets"] = [{"entity": f"{SEARCH}:old", "role": "mentioned"}]
+        first["reports"].append(lead)
+        first["followups"] = [{"visit": f"{SEARCH}:lead", "reason": "Confirm the clinic involved."}]
+        self.put(first)
+
+        review = self.get(REVIEW)
+        review["entity_links"] = [
+            {"from": f"{SEARCH}:old", "into": f"{SEARCH}:small", "reason": "Same fictional clinic."},
+        ]
+        review["cases"].append(decision("lead", [f"{SEARCH}:lead"], "mixed", {
+            "status": "hold", "conclusions": [],
+        }))
+        self.put(review)
+
+        plan_dir = self.runs.parent / "entity-plans"
+        plan_dir.mkdir()
+        write_json(plan_dir / "new-clinic-v1.json", {
+            "id": "new-clinic-v1", "entity": f"{SEARCH}:unsearched", "country": "TR",
+            "from": "2024-12-01", "through": "2026-11-30",
+            "queries": [{"resource": "Imaginary forum", "text": "new clinic", "language": "tr",
+                         "sort": "new", "scenario": "goal:primary", "depth": 1}],
+        })
+
+        self.cli("build")
+        readme = (self.root / "README.md").read_text()
+        self.assertIn("### Каталог клиник", readme)
+        self.assertIn("| Вымышленная клиника (Вымышленный город) | 4 | 3 | 0 |", readme)
+        self.assertIn("| Небольшая клиника (Вымышленный город) | 1 | 0 | 1 | lead.example | — | 2026-12-01 | 1 |",
+                      readme)
+        self.assertIn("| Клиника без наблюдений (Вымышленный город) | 0 | 0 | 0 | — | "
+                      "[new-clinic-v1 · 0/1](<data/entity-plans/new-clinic-v1.json>) | — | 0 |", readme)
+        self.assertNotIn("Старое название", readme)
+        self.assertIn("Небольшая клиника", self.cli("report", "--country", "TR").stdout)
+        self.assertNotIn("Каталог клиник", self.cli("report", "--country", "RU").stdout)
+        self.assertNotIn("Каталог клиник", self.cli("report", "--min-score", "60").stdout)
+        self.cli("build", "--check")
+
     def test_entity_search_links_legacy_reports_and_filters_by_operation_country(self):
         entity = f"{SEARCH}:surgeon"
         args = ("--entity", entity)

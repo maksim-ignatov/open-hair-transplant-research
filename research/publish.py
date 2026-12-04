@@ -6,7 +6,8 @@ from pathlib import Path
 import re
 from urllib.parse import quote, urlsplit
 
-from .model import pending_followups, require, visit_key
+from .entity_search import entity_history
+from .model import pending_followups, require, source_key, visit_key
 from .score import case_categories, case_period, outcomes, reporting_period, stale_reports, summarize
 
 
@@ -178,6 +179,54 @@ def archive_rows(data, accepted, first_year, country_filter, tags, current_resul
                ", ".join(dates), status, case_links(refs))
 
 
+def clinic_catalog(data, country_filter):
+    clinics = [
+        (ref, entity) for ref, entity in data.entities.items()
+        if entity["kind"] == "clinic" and ref == data.entity_id(ref)
+        and (country_filter is None or entity["country"] == country_filter)
+    ]
+    if not clinics:
+        return []
+
+    held_by_report = defaultdict(set)
+    for ref, case in data.active_cases().items():
+        if case["status"] == "hold":
+            for report in case["reports"]:
+                held_by_report[report].add(ref)
+
+    rows = []
+    for ref, clinic in sorted(clinics, key=lambda item: (
+        item[1]["country"], item[1]["name"].casefold(), item[1]["city"].casefold(), item[0],
+    )):
+        country = clinic["country"]
+        history, visits = entity_history(data, ref, country)
+        reports = history["report_refs"]
+        fragments = {source_key(data, data.reports[report]) for report in reports}
+        held = {case for report in reports for case in held_by_report[report]}
+        domains = sorted({urlsplit(data.visits[visit]["url"]).hostname for visit in visits})
+        plans = [
+            link(f"{plan['id']} · {plan['checked_queries']}/{plan['planned_queries']}",
+                 f"data/entity-plans/{plan['id']}.json")
+            for plan in history["plans"]
+        ]
+        rows.append((
+            md(data.config["countries"][country]), subject_name(clinic),
+            str(len(fragments)), str(history["independent_operations"]), str(len(held)),
+            ", ".join(md(domain) for domain in domains) or "—",
+            ", ".join(plans) or "—", (history["last_checked_at"] or "—")[:10],
+            str(len(history["open_followups"])),
+        ))
+    return [
+        "", "### Каталог клиник", "",
+        "Наблюдения считаются по отдельным фрагментам источников и включают упоминания. "
+        "Число независимых операций учитывает принятые эпизоды за весь журнал. "
+        "У каждой версии плана показано число пройденных запросов из запланированных.", "",
+        *table(("Страна", "Клиника (город)", "Наблюдения", "Независимые операции",
+                "Эпизоды на сверке", "Домены источников", "Планы поиска",
+                "Последняя попытка · UTC", "Открытые проверки"), rows),
+    ]
+
+
 def rankings(data, country_filter=None, tags=(), min_score=None):
     config = data.config
     show_scores = config["stage"] in SCORED_STAGES
@@ -229,6 +278,8 @@ def rankings(data, country_filter=None, tags=(), min_score=None):
         "",
         *table(("Страна", "URL", "Случаи в срезе", "История", "Без года"), country_rows),
     ]
+    if not tags and min_score is None:
+        lines.extend(clinic_catalog(data, country_filter))
     categories = category_labels(config)
     if tags:
         lines.extend(("", "Фильтр по всем выбранным признакам · " + ", ".join(md(categories[tag]) for tag in tags)))

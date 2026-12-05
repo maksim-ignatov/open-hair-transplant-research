@@ -133,6 +133,10 @@ def subject_name(entity):
     return md(entity["name"])
 
 
+def country_flag(country):
+    return "".join(chr(0x1F1E6 + ord(letter) - ord("A")) for letter in country)
+
+
 def case_links(refs):
     return ", ".join(link(index, f"EVIDENCE.md#{anchor(ref)}") for index, ref in enumerate(refs, 1))
 
@@ -210,7 +214,7 @@ def clinic_catalog(data, country_filter):
             for plan in history["plans"]
         ]
         rows.append((
-            md(data.config["countries"][country]), subject_name(clinic),
+            country_flag(country), subject_name(clinic),
             str(len(fragments)), str(history["independent_operations"]), str(len(held)),
             ", ".join(md(domain) for domain in domains) or "—",
             ", ".join(plans) or "—", (history["last_checked_at"] or "—")[:10],
@@ -242,14 +246,14 @@ def rankings(data, country_filter=None, tags=(), min_score=None):
         if aspect == "result":
             current_results.add((location, entity))
     country_rows = []
-    for country, label in config["countries"].items():
+    for country in config["countries"]:
         if country_filter and country_filter != country:
             continue
         runs = [run for run in data.runs.values() if run["scope"]["country"] == country]
         urls = {visit["url"] for run in runs for visit in run.get("visits", [])}
         case_counts = Counter(case_period(case, first_year) for ref, case in accepted.items()
                               if data.runs[ref.split(":")[0]]["scope"]["country"] == country)
-        country_rows.append((md(label), str(len(urls)), str(case_counts["current"]),
+        country_rows.append((country_flag(country), str(len(urls)), str(case_counts["current"]),
                              str(case_counts["historical"]), str(case_counts["undated"])))
 
     stage = STAGE_LABEL[config["stage"]]

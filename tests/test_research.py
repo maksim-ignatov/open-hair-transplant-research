@@ -114,10 +114,10 @@ class ResearchTest(unittest.TestCase):
         self.cli("build")
         readme = (self.root / "README.md").read_text()
         self.assertIn("### Каталог клиник", readme)
-        self.assertIn("| Вымышленная клиника (Вымышленный город) | 4 | 3 | 0 |", readme)
-        self.assertIn("| Небольшая клиника (Вымышленный город) | 1 | 0 | 1 | lead.example | — | 2026-12-01 | 1 |",
+        self.assertIn("| 🇹🇷 | Вымышленная клиника (Вымышленный город) | 4 | 3 | 0 |", readme)
+        self.assertIn("| 🇹🇷 | Небольшая клиника (Вымышленный город) | 1 | 0 | 1 | lead.example | — | 2026-12-01 | 1 |",
                       readme)
-        self.assertIn("| Клиника без наблюдений (Вымышленный город) | 0 | 0 | 0 | — | "
+        self.assertIn("| 🇹🇷 | Клиника без наблюдений (Вымышленный город) | 0 | 0 | 0 | — | "
                       "[new-clinic-v1 · 0/1](<data/entity-plans/new-clinic-v1.json>) | — | 0 |", readme)
         self.assertNotIn("Старое название", readme)
         self.assertIn("Небольшая клиника", self.cli("report", "--country", "TR").stdout)

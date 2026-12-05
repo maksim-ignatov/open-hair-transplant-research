@@ -1,0 +1,94 @@
+{
+  "schema": 1,
+  "id": "2026-12-05-ru-ggmed-clinic-card-e4d2",
+  "mode": "search",
+  "provenance": {
+    "operator": "maksim-ignatov",
+    "agent": "codex",
+    "model": "GPT-6",
+    "session": "2026-12-05-ru-ggmed-clinic-card-e4d2",
+    "protocol": "0.2",
+    "base_commit": "251fdb5234ca88ec26275e89662d31686e3151ee",
+    "started_at": "2026-12-05T08:26:13Z",
+    "finished_at": "2026-12-05T08:26:50Z",
+    "workspace": "clean"
+  },
+  "scope": {
+    "country": "RU",
+    "languages": [
+      "ru"
+    ],
+    "from": "2026-12-05",
+    "through": "2026-12-05",
+    "focus": "Идентификация московского филиала GGMED"
+  },
+  "progress": {
+    "status": "complete",
+    "reason": "Проверена первая позиция адресной выдачи для идентификации филиала.",
+    "next": null,
+    "examined": {
+      "goal:primary": 1
+    }
+  },
+  "queries": [
+    {
+      "resource": "Веб-поиск",
+      "text": "site:ggmed.ru/contacts GGMED Москва контакты",
+      "language": "ru",
+      "sort": "relevance",
+      "scenario": "goal:primary",
+      "at": "2026-12-05T08:26:13Z",
+      "depth": 1,
+      "status": "read",
+      "positions": [
+        {
+          "rank": 1,
+          "url": "https://ggmed.ru/contacts/",
+          "visit": "2026-12-05-ru-ggmed-clinic-card-e4d2:contacts",
+          "outcome": "read",
+          "reason": "Официальная страница сети, где перечислены филиалы по городам."
+        }
+      ]
+    }
+  ],
+  "visits": [
+    {
+      "id": "contacts",
+      "url": "https://ggmed.ru/contacts/",
+      "at": "2026-12-05T08:26:50Z",
+      "recorded_at": "2026-12-05T08:26:50Z",
+      "status": "read",
+      "coverage": "Публичный текст раздела Москвы на странице контактов",
+      "note": "Сверены название сети и город филиала."
+    }
+  ],
+  "entities": [
+    {
+      "id": "ggmed-moscow",
+      "kind": "clinic",
+      "name": "GGMED",
+      "country": "RU",
+      "city": "Москва",
+      "aliases": []
+    }
+  ],
+  "reports": [
+    {
+      "id": "moscow-location",
+      "visit": "2026-12-05-ru-ggmed-clinic-card-e4d2:contacts",
+      "locator": "раздел «Москва»",
+      "language": "ru",
+      "published_on": null,
+      "basis": "provider",
+      "summary": "На странице контактов сети GGMED указан филиал в Москве.",
+      "followup_months": null,
+      "author": null,
+      "targets": [
+        {
+          "entity": "2026-12-05-ru-ggmed-clinic-card-e4d2:ggmed-moscow",
+          "role": "mentioned"
+        }
+      ]
+    }
+  ]
+}

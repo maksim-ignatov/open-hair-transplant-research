@@ -749,6 +749,7 @@ class ResearchTest(unittest.TestCase):
         readme = (self.root / "README.md").read_text()
         self.assertIn("Домены источников", readme)
         self.assertIn("| 3 | 3 | 2026-12-04 |", readme)
+        self.assertIn("На стадии рейтингов числовой балл появляется после достижения порогов расчёта.", readme)
         self.assertNotIn("60.0", readme)
         self.assertNotIn("60.0", self.cli("report", "--country", "TR").stdout)
         profiles = self.cli("report", "--min-score", "60", check=False)

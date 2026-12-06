@@ -76,6 +76,33 @@ class ResearchTest(unittest.TestCase):
                       self.cli("report", "--country", "TR", "--tag", "area:hairline", "--tag", "goal:primary").stdout)
         self.assertIn("60.0", self.cli("report", "--country", "TR", "--tag", "donor:unknown").stdout)
 
+    def test_public_rankings_export_and_build_without_patient_packages(self):
+        exported = self.cli("export-rankings").stdout
+        snapshot = json.loads(exported)
+        self.assertEqual({row["kind"] for row in snapshot["subjects"]}, {"clinic", "surgeon"})
+        self.assertNotIn("forum", exported)
+        self.assertNotIn("#post-", exported)
+
+        with TemporaryDirectory() as directory:
+            public = Path(directory)
+            (public / "data/runs").mkdir(parents=True)
+            config = json.loads(self.config.read_text())
+            config["stage"] = "ratings"
+            write_json(public / "data/methodology.json", config)
+            ranking_path = public / "data/rankings.json"
+            write_json(ranking_path, snapshot)
+            (public / "README.md").write_text("<!-- research:begin -->\n<!-- research:end -->\n")
+            self.cli("validate", root=public)
+            self.cli("build", root=public)
+            readme = (public / "README.md").read_text()
+            self.assertIn("### Топ по сообщаемому результату", readme)
+            self.assertIn("| Вымышленная клиника (Вымышленный город) | 60.0 | — | 3 |", readme)
+            self.assertIn("| Вымышленный хирург | 60.0 | — | 3 |", readme)
+            self.cli("build", "--check", root=public)
+            snapshot["subjects"][0]["source"] = "https://private.example/case"
+            write_json(ranking_path, snapshot)
+            self.assertIn("unknown fields", self.cli("validate", check=False, root=public).stderr)
+
     def test_clinic_catalog_keeps_sparse_clinics_visible_and_counts_distinct_evidence(self):
         first = self.get(SEARCH)
         clinic = first["entities"][0]

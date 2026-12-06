@@ -27,6 +27,7 @@ class Signal:
     mixed: int
     negative: int
     weight: Decimal
+    signed_weight: Decimal
 
     @property
     def count(self):
@@ -158,10 +159,14 @@ def summarize(data, contributions, profile, *, match_cross_platform=None):
         count[direction] += 1
         weight_sum += weight
         signed_sum += weight * DIRECTIONS[direction]
-    score = None
-    if len(groups) >= config["minimum_independent_groups"] and weight_sum >= config["minimum_total_weight"]:
-        score = 50 * (1 + signed_sum / (Decimal(config["prior_weight"]) + weight_sum))
-    return Signal(score, count["positive"], count["mixed"], count["negative"], weight_sum)
+    score = aggregate_score(config, len(groups), weight_sum, signed_sum)
+    return Signal(score, count["positive"], count["mixed"], count["negative"], weight_sum, signed_sum)
+
+
+def aggregate_score(config, groups, weight, signed_weight):
+    if groups < config["minimum_independent_groups"] or weight < config["minimum_total_weight"]:
+        return None
+    return 50 * (1 + signed_weight / (Decimal(config["prior_weight"]) + weight))
 
 
 def possible_links(data):

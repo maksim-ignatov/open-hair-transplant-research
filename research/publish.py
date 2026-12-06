@@ -258,17 +258,18 @@ def aggregate_rankings(config, snapshot, country_filter=None, min_score=None, sc
                 results.sort(key=lambda pair: (-pair[1], -pair[0]["baseline"]["groups"],
                                                pair[0]["name"].casefold(), pair[0]["city"] or ""))
                 rows = []
-                for row, base in results:
+                for place, (row, base) in enumerate(results, 1):
                     strict = row["strict"]
                     label = subject_name(row)
                     if scorecard_ids is not None:
                         scorecard_id = scorecard_ids[row["country"], row["kind"], row["name"].casefold(),
                                                      (row["city"] or "").casefold()]
                         label = link(label, f"research/scorecards/{scorecard_id}.md")
-                    rows.append((label, f"{base:.1f}",
+                    rows.append((str(place), label, f"{base:.1f}",
                                  f"{ranking_score(config, strict):.1f}" if strict else "—",
                                  str(row["baseline"]["groups"])))
-                lines.extend((*table(("Название", "Баллы", "Строгий сценарий", "Независимые группы"), rows), ""))
+                lines.extend((*table(("🏆", "Название", "Баллы", "Строгий сценарий",
+                                      "Независимые группы"), rows), ""))
     lines.extend((
         f"Срез на **{snapshot['as_of']} · UTC**, операции с **{snapshot['first_year']}** года.",
         "Баллы описывают собранные свидетельства. Прочерк означает, что строгий сценарий не прошёл порог. "

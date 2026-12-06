@@ -21,19 +21,19 @@
 
 ##### Клиники
 
-| Название | Баллы | Строгий сценарий | Независимые группы |
-| --- | --- | --- | --- |
-| [GGMED (Москва)](<research/scorecards/ggmed-moscow.md>) | 72.6 | — | 3 |
+| 🏆 | Название | Баллы | Строгий сценарий | Независимые группы |
+| --- | --- | --- | --- | --- |
+| 1 | [GGMED (Москва)](<research/scorecards/ggmed-moscow.md>) | 72.6 | — | 3 |
 
 #### 🇹🇷 Турция
 
 ##### Клиники
 
-| Название | Баллы | Строгий сценарий | Независимые группы |
-| --- | --- | --- | --- |
-| [Dr Hakan Clinic (İstanbul)](<research/scorecards/dr-hakan-clinic-istanbul.md>) | 83.1 | 75.6 | 6 |
-| [ERS Clinic (Istanbul)](<research/scorecards/ers-clinic-istanbul.md>) | 74.8 | 68.7 | 5 |
-| [ASMED Surgical Medical Center (İstanbul)](<research/scorecards/asmed-istanbul.md>) | 33.5 | — | 3 |
+| 🏆 | Название | Баллы | Строгий сценарий | Независимые группы |
+| --- | --- | --- | --- | --- |
+| 1 | [Dr Hakan Clinic (İstanbul)](<research/scorecards/dr-hakan-clinic-istanbul.md>) | 83.1 | 75.6 | 6 |
+| 2 | [ERS Clinic (Istanbul)](<research/scorecards/ers-clinic-istanbul.md>) | 74.8 | 68.7 | 5 |
+| 3 | [ASMED Surgical Medical Center (İstanbul)](<research/scorecards/asmed-istanbul.md>) | 33.5 | — | 3 |
 
 Срез на **2026-12-06 · UTC**, операции с **2022** года.
 Баллы описывают собранные свидетельства. Прочерк означает, что строгий сценарий не прошёл порог. Рейтинг включает только клиники и хирургов с достаточной выборкой. См. [формулу и ограничения](methodology/scoring.md).

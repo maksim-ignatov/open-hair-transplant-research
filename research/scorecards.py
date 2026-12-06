@@ -38,7 +38,7 @@ def validate_scorecards(cards, snapshot, config):
     ids = set()
     audit_ids = set()
     for card in cards["subjects"]:
-        keys(card, "country kind name city id groups")
+        keys(card, "country kind name city id groups", "unscored")
         choices(card["country"], config["countries"])
         choices(card["kind"], {"clinic", "surgeon"})
         value(card["name"])
@@ -55,6 +55,15 @@ def validate_scorecards(cards, snapshot, config):
         signed_total = Decimal("0")
         groups = card["groups"]
         require(isinstance(groups, list) and groups, "scorecard needs at least one group")
+        unscored = card.get("unscored", [])
+        require(isinstance(unscored, list), "unscored observations must be a list")
+        for observation in unscored:
+            keys(observation, "finding reason source_label source_url")
+            for field in ("finding", "reason", "source_label"):
+                value(observation[field])
+                require(not PUBLIC_TEXT.search(observation[field]),
+                        "unscored descriptions must not contain links or contact details")
+            canonical_url(observation["source_url"])
         for group in groups:
             keys(group, "direction weight", "audit")
             require(group["direction"] in DIRECTIONS, "invalid scorecard direction")
@@ -149,9 +158,17 @@ def render_scorecards(cards, snapshot, config):
                 f"**Строгий сценарий:** {strict['groups']} групп · вес {strict['weight']} · "
                 f"знаковый вес {strict['signed_weight']} · балл {ranking_score(config, strict, strict=True):.1f}."
             )
+        if card.get("unscored"):
+            lines.extend(("", "## Другие сообщения на проверке", "",
+                          "Эти сообщения пока не включены в балл и число групп.", ""))
+            for observation in card["unscored"]:
+                lines.append(f"- {md(observation['finding'])} {md(observation['reason'])} "
+                             f"[{md(observation['source_label'])}](<{observation['source_url']}>).")
         lines.extend((
             "", "Разборы групп содержат ссылки на первичные источники и ограничения их проверки. "
             "Рабочие пакеты и решения сверки хранятся в исследовательском пилоте.",
+            *(("", "При наличии годовых результатов ранние результаты, в том числе отрицательные, "
+               "в этот расчёт не входят.") if row.get("followup", "mature") == "mature" else ()),
             "", f"Формула, веса классов и пороги описаны в [методике](../../methodology/scoring.md).", "",
         ))
         result[Path("research/scorecards") / f"{card['id']}.md"] = "\n".join(lines)

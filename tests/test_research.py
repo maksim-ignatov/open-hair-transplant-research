@@ -155,6 +155,13 @@ class ResearchTest(unittest.TestCase):
                         }
                 cards.append({**{key: row[key] for key in ("country", "kind", "name", "city")},
                               "id": card_id, "groups": group_rows})
+            clinic = next(card for card in cards if card["kind"] == "clinic")
+            clinic["unscored"] = [{
+                "finding": "A synthetic patient reports a problem.",
+                "reason": "The follow-up date needs review.",
+                "source_label": "Synthetic observation",
+                "source_url": "https://example.org/pending",
+            }]
             write_json(public / "data/scorecards.json", {"schema": 1, "subjects": cards})
             (public / "README.md").write_text("<!-- research:begin -->\n<!-- research:end -->\n")
             self.cli("validate", root=public)
@@ -173,9 +180,13 @@ class ResearchTest(unittest.TestCase):
             self.assertIn("| 1 | [Вымышленный хирург]", readme)
             self.assertIn("| 60.0 | — | [3 · 3.0](<research/scorecards/fixture-clinic-0.md>) |", readme)
             self.assertIn("это не доля всех пациентов и не полнота поиска", readme)
+            self.assertIn("ранние результаты этой клиники или хирурга, включая отрицательные", readme)
             self.assertIn("research/scorecards/fixture-clinic-0.md", readme)
             scorecard = (public / "research/scorecards/fixture-clinic-0.md").read_text()
             self.assertIn("[Группа 1](<../group-audits/fixture-clinic-0-group-1.md>)", scorecard)
+            self.assertIn("Другие сообщения на проверке", scorecard)
+            self.assertIn("[Synthetic observation](<https://example.org/pending>)", scorecard)
+            self.assertIn("пока не включены в балл и число групп", scorecard)
             audit = (public / "research/group-audits/fixture-clinic-0-group-1.md").read_text()
             self.assertIn("The synthetic report supports the recorded direction.", audit)
             for card in cards:
@@ -195,6 +206,11 @@ class ResearchTest(unittest.TestCase):
             )
             write_json(scorecards_path, unsafe_cards)
             self.assertIn("must not contain links", self.cli("validate", check=False, root=public).stderr)
+            write_json(scorecards_path, valid_cards)
+            invalid_source = json.loads(scorecards_path.read_text())
+            invalid_source["subjects"][0]["unscored"][0]["source_url"] = "not-a-url"
+            write_json(scorecards_path, invalid_source)
+            self.assertIn("expected an HTTP(S) URL", self.cli("validate", check=False, root=public).stderr)
             write_json(scorecards_path, valid_cards)
             missing_audit = json.loads(scorecards_path.read_text())
             del missing_audit["subjects"][0]["groups"][1]["audit"]

@@ -18,4 +18,11 @@
 
 Вернуться к [сводному разбору GGMED](../scorecards/ggmed-moscow.md).
 
-Первичный дневник и прямая ссылка не публикуются: проект не зеркалирует индивидуальные медицинские истории пациентов.
+## Источник и перепроверка
+
+- [исходный HairTalking comment #elComment_23940](<https://hairtalking.ru/index.php?app=forums&controller=topic&id=1567&module=forums#elComment_23940>)
+- [авторский follow-up #elComment_25676](<https://hairtalking.ru/index.php?app=forums&controller=topic&id=1567&module=forums&page=5#elComment_25676>)
+
+На 6 декабря 2026 точная страница не открылась при повторной проверке; ссылка и прежнее чтение сохранены в пилоте.
+
+CI проверяет структуру данных, но не посещает первоисточники. Ручная перепроверка выполняется по процедуре [recheck](../../methodology/modes/recheck.md).

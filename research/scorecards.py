@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 
 from .aggregate import ranking_score
-from .model import choices, keys, read_json, require, value
+from .model import canonical_url, choices, keys, read_json, require, value
 
 
 DIRECTIONS = {"positive": "Положительное", "mixed": "Смешанное", "negative": "Отрицательное"}
@@ -65,9 +65,11 @@ def validate_scorecards(cards, snapshot, config):
             require(Decimal("0") < weight <= Decimal("1"), "scorecard group weight must be in (0, 1]")
             group_total += weight
             signed_total += weight * {"positive": 1, "mixed": 0, "negative": -1}[group["direction"]]
+            if card["kind"] == "clinic":
+                require("audit" in group, "every clinic group needs a linked public audit")
             if "audit" in group:
                 audit = group["audit"]
-                keys(audit, "id finding interpretation weight_class limitations")
+                keys(audit, "id finding interpretation weight_class limitations", "sources source_status")
                 value(audit["id"], ID)
                 require(audit["id"] not in audit_ids, "duplicate public group audit id")
                 audit_ids.add(audit["id"])
@@ -77,6 +79,15 @@ def validate_scorecards(cards, snapshot, config):
                             "public group audits must not contain links or contact details")
                 require(audit["weight_class"] in config["weights"]["baseline"],
                         "unknown scorecard weight class")
+                if card["kind"] == "clinic":
+                    require(isinstance(audit.get("sources"), list) and audit["sources"],
+                            "every clinic group needs a primary source")
+                    value(audit.get("source_status"))
+                for source in audit.get("sources", []):
+                    keys(source, "label url")
+                    value(source["label"])
+                    require(not PUBLIC_TEXT.search(source["label"]), "invalid source label")
+                    canonical_url(source["url"])
         indexed[identity] = (card, group_total, signed_total)
 
     ranking_rows = {_identity(row): row for row in snapshot["subjects"]}
@@ -114,7 +125,7 @@ def render_scorecards(cards, snapshot, config):
         ]
         group_intro = "Анонимные независимые группы, вошедшие в базовый расчёт. "
         if any("audit" in group for group in card["groups"]):
-            group_intro += "Нажмите на ссылку группы, чтобы открыть её публичный разбор. "
+            group_intro += "Нажмите на ссылку группы, чтобы открыть разбор основания, веса и ограничений. "
         group_intro += "Связанные сообщения об одной операции объединяются и не увеличивают число групп."
         lines = [
             f"# {md(card['name'])} · разбор балла", "",
@@ -136,8 +147,8 @@ def render_scorecards(cards, snapshot, config):
                 f"знаковый вес {strict['signed_weight']} · балл {ranking_score(config, strict):.1f}."
             )
         lines.extend((
-            "", "Направления и веса показаны без имён, дат, площадок и ссылок на авторов. "
-            "Первичные дневники и материалы проверки находятся в закрытом исследовательском пилоте.",
+            "", "Разборы групп содержат ссылки на первичные источники и ограничения их проверки. "
+            "Рабочие пакеты и решения сверки хранятся в исследовательском пилоте.",
             "", f"Формула, веса классов и пороги описаны в [методике](../../methodology/scoring.md).", "",
         ))
         result[Path("research/scorecards") / f"{card['id']}.md"] = "\n".join(lines)
@@ -148,15 +159,19 @@ def render_scorecards(cards, snapshot, config):
             audit_lines = [
                 f"# {md(card['name'])} · группа {index}", "",
                 "## Что установлено", "", md(audit["finding"]), "",
-                "## Почему направление положительное", "", md(audit["interpretation"]), "",
+                f"## Почему направление {DIRECTIONS[group['direction']].lower()}", "",
+                md(audit["interpretation"]), "",
                 "## Вес", "",
                 f"Базовый вес **{group['weight']}** · класс `{md(audit['weight_class'])}`. "
                 f"См. [конфигурацию весов](../../data/methodology.json) и "
                 f"[формулу](../../methodology/scoring.md).", "",
                 "## Ограничения", "", md(audit["limitations"]), "",
-                f"Вернуться к [сводному разбору GGMED](../scorecards/{card['id']}.md).", "",
-                "Первичный дневник и прямая ссылка не публикуются: проект не зеркалирует "
-                "индивидуальные медицинские истории пациентов.", "",
+                f"Вернуться к [сводному разбору {md(card['name'])}](../scorecards/{card['id']}.md).", "",
+                "## Источник и перепроверка", "",
+                *(f"- [{md(source['label'])}](<{source['url']}>)" for source in audit.get("sources", [])),
+                "", md(audit.get("source_status", "Первичный источник хранится в пилоте.")), "",
+                "CI проверяет структуру данных, но не посещает первоисточники. Ручная перепроверка "
+                "выполняется по процедуре [recheck](../../methodology/modes/recheck.md).", "",
             ]
             result[Path("research/group-audits") / f"{audit['id']}.md"] = "\n".join(audit_lines)
     return result

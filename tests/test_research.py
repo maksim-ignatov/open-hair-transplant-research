@@ -109,16 +109,20 @@ class ResearchTest(unittest.TestCase):
                     direction = directions.pop() if len(directions) == 1 else "mixed"
                     weight = max(weighted[contribution] for contribution in group)
                     group_rows.append({"direction": direction, "weight": format(weight, "f")})
+                card_id = f"fixture-{row['kind']}-{len(cards)}"
                 if row["kind"] == "clinic":
-                    group_rows[0]["audit"] = {
-                        "id": "fixture-clinic-group-1",
-                        "finding": "A synthetic author reports a follow-up.",
-                        "interpretation": "The synthetic report is positive.",
-                        "weight_class": "patient_followup",
-                        "limitations": "This fixture contains no real source.",
-                    }
+                    for group_index, group in enumerate(group_rows, 1):
+                        group["audit"] = {
+                            "id": f"{card_id}-group-{group_index}",
+                            "finding": "A synthetic author reports a follow-up.",
+                            "interpretation": "The synthetic report supports the recorded direction.",
+                            "weight_class": "patient_followup",
+                            "limitations": "This fixture contains no real source.",
+                            "sources": [{"label": "Synthetic source", "url": "https://example.org/diary"}],
+                            "source_status": "Synthetic source for testing.",
+                        }
                 cards.append({**{key: row[key] for key in ("country", "kind", "name", "city")},
-                              "id": f"fixture-{row['kind']}-{len(cards)}", "groups": group_rows})
+                              "id": card_id, "groups": group_rows})
             write_json(public / "data/scorecards.json", {"schema": 1, "subjects": cards})
             (public / "README.md").write_text("<!-- research:begin -->\n<!-- research:end -->\n")
             self.cli("validate", root=public)
@@ -138,9 +142,17 @@ class ResearchTest(unittest.TestCase):
             self.assertIn("| 60.0 | — | 3 |", readme)
             self.assertIn("research/scorecards/fixture-clinic-0.md", readme)
             scorecard = (public / "research/scorecards/fixture-clinic-0.md").read_text()
-            self.assertIn("[Группа 1](<../group-audits/fixture-clinic-group-1.md>)", scorecard)
-            audit = (public / "research/group-audits/fixture-clinic-group-1.md").read_text()
-            self.assertIn("The synthetic report is positive.", audit)
+            self.assertIn("[Группа 1](<../group-audits/fixture-clinic-0-group-1.md>)", scorecard)
+            audit = (public / "research/group-audits/fixture-clinic-0-group-1.md").read_text()
+            self.assertIn("The synthetic report supports the recorded direction.", audit)
+            for card in cards:
+                if card["kind"] == "clinic":
+                    generated = (public / "research/scorecards" / f"{card['id']}.md").read_text()
+                    for group_index, group in enumerate(card["groups"], 1):
+                        self.assertIn(
+                            f"[Группа {group_index}](<../group-audits/{group['audit']['id']}.md>)",
+                            generated,
+                        )
             self.cli("build", "--check", root=public)
             scorecards_path = public / "data/scorecards.json"
             valid_cards = json.loads(scorecards_path.read_text())
@@ -150,6 +162,12 @@ class ResearchTest(unittest.TestCase):
             )
             write_json(scorecards_path, unsafe_cards)
             self.assertIn("must not contain links", self.cli("validate", check=False, root=public).stderr)
+            write_json(scorecards_path, valid_cards)
+            missing_audit = json.loads(scorecards_path.read_text())
+            del missing_audit["subjects"][0]["groups"][1]["audit"]
+            write_json(scorecards_path, missing_audit)
+            self.assertIn("every clinic group needs a linked public audit",
+                          self.cli("validate", check=False, root=public).stderr)
             write_json(scorecards_path, valid_cards)
             changed_cards = json.loads(scorecards_path.read_text())
             changed_cards["subjects"][0]["groups"][0]["weight"] = "0.01"

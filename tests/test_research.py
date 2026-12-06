@@ -173,6 +173,7 @@ class ResearchTest(unittest.TestCase):
             self.assertIn("| 1 | [Вымышленный хирург]", readme)
             self.assertIn("| 60.0 | — | [3 · 3.0](<research/scorecards/fixture-clinic-0.md>) |", readme)
             self.assertIn("это не доля всех пациентов и не полнота поиска", readme)
+            self.assertIn("ранние результаты этой клиники или хирурга, включая отрицательные", readme)
             self.assertIn("research/scorecards/fixture-clinic-0.md", readme)
             scorecard = (public / "research/scorecards/fixture-clinic-0.md").read_text()
             self.assertIn("[Группа 1](<../group-audits/fixture-clinic-0-group-1.md>)", scorecard)

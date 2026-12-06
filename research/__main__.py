@@ -10,6 +10,7 @@ from shutil import copytree
 import sys
 
 from .aggregate import export_rankings, read_rankings
+from .scorecards import read_scorecards
 from .captions import read_captions
 from .entity_search import entity_history, latest_visits
 from .model import (
@@ -139,8 +140,11 @@ def main(argv=None):
         candidate = args.candidate if args.command == "validate" else None
         data = load_dataset(root / "data/methodology.json", root / "data/runs", candidate=candidate)
         snapshot = None
+        scorecards = None
         if args.command in {"validate", "build", "report"}:
             snapshot = read_rankings(root / "data/rankings.json", data.config)
+            if snapshot is not None:
+                scorecards = read_scorecards(root / "data/scorecards.json", snapshot, data.config)
         if args.command == "export-rankings":
             show(export_rankings(data))
             return 0
@@ -186,7 +190,7 @@ def main(argv=None):
             print(f"{prefix}: {len(data.runs)} runs, {len(data.reports)} reports, "
                   f"{len(data.active_cases())} active cases")
         elif args.command == "build":
-            changed = render(data, root, args.check, snapshot)
+            changed = render(data, root, args.check, snapshot, scorecards)
             print(", ".join(changed) if changed else "Generated files are current")
         elif args.command == "report":
             require("all" not in args.tag and set(args.tag) <= category_labels(data.config).keys(),

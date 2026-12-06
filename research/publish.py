@@ -236,7 +236,7 @@ def methodology_heading(config):
     return f"Версия методики **{md(config['version'])}**. Стадия **{STAGE_LABEL[config['stage']]}**."
 
 
-def aggregate_rankings(config, snapshot, country_filter=None, min_score=None):
+def aggregate_rankings(config, snapshot, country_filter=None, min_score=None, scorecard_ids=None):
     lines = ["", "### Топ по сообщаемому результату", ""]
     subjects = defaultdict(list)
     for row in snapshot["subjects"]:
@@ -260,7 +260,12 @@ def aggregate_rankings(config, snapshot, country_filter=None, min_score=None):
                 rows = []
                 for row, base in results:
                     strict = row["strict"]
-                    rows.append((subject_name(row), f"{base:.1f}",
+                    label = subject_name(row)
+                    if scorecard_ids is not None:
+                        scorecard_id = scorecard_ids[row["country"], row["kind"], row["name"].casefold(),
+                                                     (row["city"] or "").casefold()]
+                        label = link(label, f"research/scorecards/{scorecard_id}.md")
+                    rows.append((label, f"{base:.1f}",
                                  f"{ranking_score(config, strict):.1f}" if strict else "—",
                                  str(row["baseline"]["groups"])))
                 lines.extend((*table(("Название", "Баллы", "Строгий сценарий", "Независимые группы"), rows), ""))
@@ -562,15 +567,24 @@ def risks(data):
     return "\n".join([*lines, ""])
 
 
-def render(data, root: Path, check=False, snapshot=None):
+def render(data, root: Path, check=False, snapshot=None, scorecards=None):
     path = root / "README.md"
     readme = path.read_text(encoding="utf-8")
     require(readme.count(START) == readme.count(END) == 1 and readme.index(START) < readme.index(END),
             "README must contain one ordered pair of research markers")
     before = readme.split(START, 1)[0]
     after = readme.split(END, 1)[1]
+    scorecard_ids = None
+    card_files = {}
+    if scorecards is not None:
+        from .scorecards import render_scorecards
+        card_files = render_scorecards(scorecards, snapshot, data.config)
+        scorecard_ids = {
+            (card["country"], card["kind"], card["name"].casefold(), (card["city"] or "").casefold()): card["id"]
+            for card in scorecards["subjects"]
+        }
     content = (rankings(data) if snapshot is None else "\n".join(
-        [methodology_heading(data.config), *aggregate_rankings(data.config, snapshot)],
+        [methodology_heading(data.config), *aggregate_rankings(data.config, snapshot, scorecard_ids=scorecard_ids)],
     ).rstrip())
     expected = {
         path: f"{before}{START}\n\n{content}\n\n{END}{after}",
@@ -578,11 +592,13 @@ def render(data, root: Path, check=False, snapshot=None):
         root / "EVIDENCE.md": evidence(data),
         root / "RISKS.md": risks(data),
     }
+    expected.update({root / path: content for path, content in card_files.items()})
     changed = [file for file, content in expected.items()
                if not file.exists() or file.read_text(encoding="utf-8") != content]
     if check:
         require(not changed, "outdated generated files: " + ", ".join(file.name for file in changed))
     else:
         for file in changed:
+            file.parent.mkdir(parents=True, exist_ok=True)
             file.write_text(expected[file], encoding="utf-8")
     return [file.name for file in changed]

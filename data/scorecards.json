@@ -1,0 +1,58 @@
+{
+  "schema": 1,
+  "subjects": [
+    {
+      "country": "RU",
+      "kind": "clinic",
+      "name": "GGMED",
+      "city": "Москва",
+      "id": "ggmed-moscow",
+      "groups": [
+        {"direction": "positive", "weight": "0.65"},
+        {"direction": "positive", "weight": "0.65"},
+        {"direction": "positive", "weight": "0.35"}
+      ]
+    },
+    {
+      "country": "TR",
+      "kind": "clinic",
+      "name": "ERS Clinic",
+      "city": "Istanbul",
+      "id": "ers-clinic-istanbul",
+      "groups": [
+        {"direction": "positive", "weight": "0.65"},
+        {"direction": "positive", "weight": "0.65"},
+        {"direction": "mixed", "weight": "0.65"},
+        {"direction": "positive", "weight": "0.65"},
+        {"direction": "positive", "weight": "0.65"}
+      ]
+    },
+    {
+      "country": "TR",
+      "kind": "clinic",
+      "name": "ASMED Surgical Medical Center",
+      "city": "İstanbul",
+      "id": "asmed-istanbul",
+      "groups": [
+        {"direction": "negative", "weight": "0.65"},
+        {"direction": "negative", "weight": "0.65"},
+        {"direction": "mixed", "weight": "0.65"}
+      ]
+    },
+    {
+      "country": "TR",
+      "kind": "clinic",
+      "name": "Dr Hakan Clinic",
+      "city": "İstanbul",
+      "id": "dr-hakan-clinic-istanbul",
+      "groups": [
+        {"direction": "positive", "weight": "0.65"},
+        {"direction": "positive", "weight": "0.65"},
+        {"direction": "positive", "weight": "0.65"},
+        {"direction": "positive", "weight": "0.65"},
+        {"direction": "positive", "weight": "0.65"},
+        {"direction": "positive", "weight": "0.65"}
+      ]
+    }
+  ]
+}

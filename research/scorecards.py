@@ -22,6 +22,7 @@ def table(headers, rows):
 
 ID = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 WEIGHT = re.compile(r"(?:0|[1-9][0-9]*)(?:\.[0-9]+)?")
+PUBLIC_TEXT = re.compile(r"https?://|www\.|[\w.+-]+@[\w.-]+", re.IGNORECASE)
 
 
 def _identity(subject):
@@ -35,6 +36,7 @@ def validate_scorecards(cards, snapshot, config):
             "unsupported scorecards schema")
     indexed = {}
     ids = set()
+    audit_ids = set()
     for card in cards["subjects"]:
         keys(card, "country kind name city id groups")
         choices(card["country"], config["countries"])
@@ -54,7 +56,7 @@ def validate_scorecards(cards, snapshot, config):
         groups = card["groups"]
         require(isinstance(groups, list) and groups, "scorecard needs at least one group")
         for group in groups:
-            keys(group, "direction weight")
+            keys(group, "direction weight", "audit")
             require(group["direction"] in DIRECTIONS, "invalid scorecard direction")
             try:
                 weight = Decimal(value(group["weight"], WEIGHT))
@@ -63,6 +65,18 @@ def validate_scorecards(cards, snapshot, config):
             require(Decimal("0") < weight <= Decimal("1"), "scorecard group weight must be in (0, 1]")
             group_total += weight
             signed_total += weight * {"positive": 1, "mixed": 0, "negative": -1}[group["direction"]]
+            if "audit" in group:
+                audit = group["audit"]
+                keys(audit, "id finding interpretation weight_class limitations")
+                value(audit["id"], ID)
+                require(audit["id"] not in audit_ids, "duplicate public group audit id")
+                audit_ids.add(audit["id"])
+                for field in ("finding", "interpretation", "weight_class", "limitations"):
+                    value(audit[field])
+                    require(not PUBLIC_TEXT.search(audit[field]),
+                            "public group audits must not contain links or contact details")
+                require(audit["weight_class"] in config["weights"]["baseline"],
+                        "unknown scorecard weight class")
         indexed[identity] = (card, group_total, signed_total)
 
     ranking_rows = {_identity(row): row for row in snapshot["subjects"]}
@@ -93,16 +107,21 @@ def render_scorecards(cards, snapshot, config):
     for card in cards["subjects"]:
         row = ranking_rows[_identity(card)]
         group_rows = [
-            (f"Группа {index}", DIRECTIONS[group["direction"]], group["weight"])
+            ((f"[Группа {index}](<../group-audits/{group['audit']['id']}.md>)"
+              if "audit" in group else f"Группа {index}"),
+             DIRECTIONS[group["direction"]], group["weight"])
             for index, group in enumerate(card["groups"], 1)
         ]
+        group_intro = "Анонимные независимые группы, вошедшие в базовый расчёт. "
+        if any("audit" in group for group in card["groups"]):
+            group_intro += "Нажмите на ссылку группы, чтобы открыть её публичный разбор. "
+        group_intro += "Связанные сообщения об одной операции объединяются и не увеличивают число групп."
         lines = [
             f"# {md(card['name'])} · разбор балла", "",
             f"Страна операции: **{md(config['countries'][card['country']])}**. "
             f"Тип: **{('клиника' if card['kind'] == 'clinic' else 'хирург')}**. "
             + (f"Город: **{md(card['city'])}**." if card["city"] else ""), "",
-            "Анонимные независимые группы, вошедшие в базовый расчёт. "
-            "Связанные сообщения об одной операции объединяются и не увеличивают число групп.", "",
+            group_intro, "",
             *table(("Группа", "Направление", "Вес"), group_rows), "",
             f"**Итого:** {row['baseline']['groups']} групп · вес "
             f"{row['baseline']['weight']} · знаковый вес {row['baseline']['signed_weight']} · "
@@ -122,4 +141,22 @@ def render_scorecards(cards, snapshot, config):
             "", f"Формула, веса классов и пороги описаны в [методике](../../methodology/scoring.md).", "",
         ))
         result[Path("research/scorecards") / f"{card['id']}.md"] = "\n".join(lines)
+        for index, group in enumerate(card["groups"], 1):
+            if "audit" not in group:
+                continue
+            audit = group["audit"]
+            audit_lines = [
+                f"# {md(card['name'])} · группа {index}", "",
+                "## Что установлено", "", md(audit["finding"]), "",
+                "## Почему направление положительное", "", md(audit["interpretation"]), "",
+                "## Вес", "",
+                f"Базовый вес **{group['weight']}** · класс `{md(audit['weight_class'])}`. "
+                f"См. [конфигурацию весов](../../data/methodology.json) и "
+                f"[формулу](../../methodology/scoring.md).", "",
+                "## Ограничения", "", md(audit["limitations"]), "",
+                f"Вернуться к [сводному разбору GGMED](../scorecards/{card['id']}.md).", "",
+                "Первичный дневник и прямая ссылка не публикуются: проект не зеркалирует "
+                "индивидуальные медицинские истории пациентов.", "",
+            ]
+            result[Path("research/group-audits") / f"{audit['id']}.md"] = "\n".join(audit_lines)
     return result

@@ -109,6 +109,14 @@ class ResearchTest(unittest.TestCase):
                     direction = directions.pop() if len(directions) == 1 else "mixed"
                     weight = max(weighted[contribution] for contribution in group)
                     group_rows.append({"direction": direction, "weight": format(weight, "f")})
+                if row["kind"] == "clinic":
+                    group_rows[0]["audit"] = {
+                        "id": "fixture-clinic-group-1",
+                        "finding": "A synthetic author reports a follow-up.",
+                        "interpretation": "The synthetic report is positive.",
+                        "weight_class": "patient_followup",
+                        "limitations": "This fixture contains no real source.",
+                    }
                 cards.append({**{key: row[key] for key in ("country", "kind", "name", "city")},
                               "id": f"fixture-{row['kind']}-{len(cards)}", "groups": group_rows})
             write_json(public / "data/scorecards.json", {"schema": 1, "subjects": cards})
@@ -129,10 +137,20 @@ class ResearchTest(unittest.TestCase):
             self.assertIn("| 1 | [Вымышленный хирург]", readme)
             self.assertIn("| 60.0 | — | 3 |", readme)
             self.assertIn("research/scorecards/fixture-clinic-0.md", readme)
-            self.assertIn("| Группа 1 |", (public / "research/scorecards/fixture-clinic-0.md").read_text())
+            scorecard = (public / "research/scorecards/fixture-clinic-0.md").read_text()
+            self.assertIn("[Группа 1](<../group-audits/fixture-clinic-group-1.md>)", scorecard)
+            audit = (public / "research/group-audits/fixture-clinic-group-1.md").read_text()
+            self.assertIn("The synthetic report is positive.", audit)
             self.cli("build", "--check", root=public)
             scorecards_path = public / "data/scorecards.json"
             valid_cards = json.loads(scorecards_path.read_text())
+            unsafe_cards = json.loads(scorecards_path.read_text())
+            unsafe_cards["subjects"][0]["groups"][0]["audit"]["finding"] = (
+                "See https://private.example/diary for source."
+            )
+            write_json(scorecards_path, unsafe_cards)
+            self.assertIn("must not contain links", self.cli("validate", check=False, root=public).stderr)
+            write_json(scorecards_path, valid_cards)
             changed_cards = json.loads(scorecards_path.read_text())
             changed_cards["subjects"][0]["groups"][0]["weight"] = "0.01"
             write_json(scorecards_path, changed_cards)

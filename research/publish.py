@@ -237,38 +237,39 @@ def methodology_heading(config):
 
 
 def aggregate_rankings(config, snapshot, country_filter=None, min_score=None):
-    lines = [
-        "", "### Топ по сообщаемому результату", "",
-        f"Срез на **{snapshot['as_of']} · UTC**, операции с **{snapshot['first_year']}** года.",
-        "Баллы описывают собранные свидетельства. Прочерк означает, что строгий сценарий не прошёл порог. "
-        "Рейтинг включает только клиники и хирургов с достаточной выборкой. "
-        "См. [формулу и ограничения](methodology/scoring.md).", "",
-    ]
+    lines = ["", "### Топ по сообщаемому результату", ""]
     subjects = defaultdict(list)
     for row in snapshot["subjects"]:
         base = ranking_score(config, row["baseline"])
         if (country_filter is None or row["country"] == country_filter) and (min_score is None or base >= min_score):
             subjects[row["country"], row["kind"]].append((row, base))
     if not subjects:
-        return [*lines, "В выбранной выборке нет оценок для таблицы.", ""]
-    for country, label in config["countries"].items():
-        if not any((country, kind) in subjects for kind in KIND):
-            continue
-        lines.extend((f"#### {country_flag(country)} {md(label)}", ""))
-        for kind, title in KIND.items():
-            results = subjects.get((country, kind))
-            if not results:
+        lines.extend(("В выбранной выборке нет оценок для таблицы.", ""))
+    else:
+        for country, label in config["countries"].items():
+            if not any((country, kind) in subjects for kind in KIND):
                 continue
-            lines.extend((f"##### {title}", ""))
-            results.sort(key=lambda pair: (-pair[1], -pair[0]["baseline"]["groups"],
-                                           pair[0]["name"].casefold(), pair[0]["city"] or ""))
-            rows = []
-            for row, base in results:
-                strict = row["strict"]
-                rows.append((subject_name(row), f"{base:.1f}",
-                             f"{ranking_score(config, strict):.1f}" if strict else "—",
-                             str(row["baseline"]["groups"])))
-            lines.extend((*table(("Название", "Баллы", "Строгий сценарий", "Независимые группы"), rows), ""))
+            lines.extend((f"#### {country_flag(country)} {md(label)}", ""))
+            for kind, title in KIND.items():
+                results = subjects.get((country, kind))
+                if not results:
+                    continue
+                lines.extend((f"##### {title}", ""))
+                results.sort(key=lambda pair: (-pair[1], -pair[0]["baseline"]["groups"],
+                                               pair[0]["name"].casefold(), pair[0]["city"] or ""))
+                rows = []
+                for row, base in results:
+                    strict = row["strict"]
+                    rows.append((subject_name(row), f"{base:.1f}",
+                                 f"{ranking_score(config, strict):.1f}" if strict else "—",
+                                 str(row["baseline"]["groups"])))
+                lines.extend((*table(("Название", "Баллы", "Строгий сценарий", "Независимые группы"), rows), ""))
+    lines.extend((
+        f"Срез на **{snapshot['as_of']} · UTC**, операции с **{snapshot['first_year']}** года.",
+        "Баллы описывают собранные свидетельства. Прочерк означает, что строгий сценарий не прошёл порог. "
+        "Рейтинг включает только клиники и хирургов с достаточной выборкой. "
+        "См. [формулу и ограничения](methodology/scoring.md).",
+    ))
     return lines
 
 

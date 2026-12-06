@@ -1,0 +1,52 @@
+{
+  "schema": 1,
+  "methodology": "0.2",
+  "as_of": "2026-12-05",
+  "first_year": 2022,
+  "subjects": [
+    {
+      "country": "TR",
+      "kind": "clinic",
+      "name": "ERS Clinic",
+      "city": "Istanbul",
+      "baseline": {
+        "groups": 5,
+        "weight": "3.25",
+        "signed_weight": "2.60"
+      },
+      "strict": {
+        "groups": 5,
+        "weight": "1.75",
+        "signed_weight": "1.40"
+      }
+    },
+    {
+      "country": "TR",
+      "kind": "clinic",
+      "name": "ASMED Surgical Medical Center",
+      "city": "İstanbul",
+      "baseline": {
+        "groups": 3,
+        "weight": "1.95",
+        "signed_weight": "-1.30"
+      },
+      "strict": null
+    },
+    {
+      "country": "TR",
+      "kind": "clinic",
+      "name": "Dr Hakan Clinic",
+      "city": "İstanbul",
+      "baseline": {
+        "groups": 6,
+        "weight": "3.90",
+        "signed_weight": "3.90"
+      },
+      "strict": {
+        "groups": 6,
+        "weight": "2.10",
+        "signed_weight": "2.10"
+      }
+    }
+  ]
+}

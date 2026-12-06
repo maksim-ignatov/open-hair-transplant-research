@@ -38,7 +38,8 @@ jobs:
         run: |
           new_runs="$(git diff --name-only --no-renames --diff-filter=A "$BASE_SHA"...HEAD -- ':(glob)data/runs/*.json')"
           methodology="$(git diff --name-only "$BASE_SHA"...HEAD -- data/methodology.json methodology/ research/ AGENTS.md .github/workflows/research.yml)"
-          if [ -n "$new_runs" ] && [ -n "$methodology" ]; then
+          rankings="$(git diff --name-only "$BASE_SHA"...HEAD -- data/rankings.json)"
+          if [ -n "$new_runs$rankings" ] && [ -n "$methodology" ]; then
             printf 'Review research packages and methodology in separate PRs. Methodology changes:\n%s\n' "$methodology"
             exit 1
           fi

@@ -5,6 +5,18 @@
   "first_year": 2022,
   "subjects": [
     {
+      "country": "RU",
+      "kind": "clinic",
+      "name": "GGMED",
+      "city": "Москва",
+      "baseline": {
+        "groups": 3,
+        "weight": "1.65",
+        "signed_weight": "1.65"
+      },
+      "strict": null
+    },
+    {
       "country": "TR",
       "kind": "clinic",
       "name": "ERS Clinic",

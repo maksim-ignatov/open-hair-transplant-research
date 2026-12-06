@@ -117,6 +117,7 @@ class ResearchTest(unittest.TestCase):
             self.cli("build", root=public)
             readme = (public / "README.md").read_text()
             self.assertIn("### Топ по сообщаемому результату", readme)
+            self.assertIn("| Место | 🏆 Название | Баллы | Строгий сценарий | Независимые группы |", readme)
             self.assertNotIn("### Покрытие по странам", readme)
             self.assertNotIn("### Каталог клиник", readme)
             self.assertNotIn("### Карточки опубликованных случаев", readme)
@@ -124,6 +125,8 @@ class ResearchTest(unittest.TestCase):
             self.assertIn("[Вымышленная клиника (Вымышленный город)](<research/scorecards/fixture-clinic-0.md>)",
                           readme)
             self.assertIn("[Вымышленный хирург](<research/scorecards/fixture-surgeon-1.md>)", readme)
+            self.assertIn("| 1 | [Вымышленная клиника (Вымышленный город)]", readme)
+            self.assertIn("| 1 | [Вымышленный хирург]", readme)
             self.assertIn("| 60.0 | — | 3 |", readme)
             self.assertIn("research/scorecards/fixture-clinic-0.md", readme)
             self.assertIn("| Группа 1 |", (public / "research/scorecards/fixture-clinic-0.md").read_text())

@@ -13,7 +13,7 @@
 
 <!-- research:begin -->
 
-Версия методики **0.2**. Стадия **публикация рейтингов**.
+Версия методики **0.3**. Стадия **публикация рейтингов**.
 
 ### Топ по сообщаемому результату
 
@@ -25,6 +25,12 @@
 | --- | --- | --- | --- | --- |
 | 1 | [GGMED (Москва)](<research/scorecards/ggmed-moscow.md>) | 72.6 | — | [3 · 1.65](<research/scorecards/ggmed-moscow.md>) |
 
+##### Хирурги
+
+| 🏆 | Название | Баллы | Строгий сценарий | Покрытие · группы / вес |
+| --- | --- | --- | --- | --- |
+| 1 | [Юлия Витальевна Кузьменко](<research/scorecards/yulia-kuzmenko-ru.md>) | 57.4 · предварительно | — | [1 · 0.35](<research/scorecards/yulia-kuzmenko-ru.md>) |
+
 #### 🇹🇷 Турция
 
 ##### Клиники
@@ -33,10 +39,17 @@
 | --- | --- | --- | --- | --- |
 | 1 | [Dr Hakan Clinic (İstanbul)](<research/scorecards/dr-hakan-clinic-istanbul.md>) | 83.1 | 75.6 | [6 · 3.90](<research/scorecards/dr-hakan-clinic-istanbul.md>) |
 | 2 | [ERS Clinic (Istanbul)](<research/scorecards/ers-clinic-istanbul.md>) | 74.8 | 68.7 | [5 · 3.25](<research/scorecards/ers-clinic-istanbul.md>) |
-| 3 | [ASMED Surgical Medical Center (İstanbul)](<research/scorecards/asmed-istanbul.md>) | 33.5 | — | [3 · 1.95](<research/scorecards/asmed-istanbul.md>) |
+| 3 | [Clinichair (İzmir)](<research/scorecards/clinichair-izmir.md>) | 50.0 · ранний | — | [1 · 0.65](<research/scorecards/clinichair-izmir.md>) |
+| 4 | [ASMED Surgical Medical Center (İstanbul)](<research/scorecards/asmed-istanbul.md>) | 33.5 | — | [3 · 1.95](<research/scorecards/asmed-istanbul.md>) |
+
+##### Хирурги
+
+| 🏆 | Название | Баллы | Строгий сценарий | Покрытие · группы / вес |
+| --- | --- | --- | --- | --- |
+| 1 | [Hakan Bozkurtoğlu](<research/scorecards/hakan-bozkurtoglu-tr.md>) | 62.3 · предварительно | — | [1 · 0.65](<research/scorecards/hakan-bozkurtoglu-tr.md>) |
 
 Срез на **2026-12-06 · UTC**, операции с **2022** года.
-Баллы описывают собранные свидетельства. Прочерк означает, что строгий сценарий не прошёл порог. Рейтинг включает только клиники и хирургов с достаточной выборкой. Покрытие — число независимых групп и сумма их весов; это не доля всех пациентов и не полнота поиска. См. [формулу и ограничения](methodology/scoring.md).
+Баллы описывают собранные свидетельства. Прочерк означает, что строгий сценарий не прошёл порог. Предварительный балл основан на малой выборке. Ранний балл основан на наблюдениях 6–11 месяцев. Оба могут заметно измениться. Покрытие — число независимых групп и сумма их весов; это не доля всех пациентов и не полнота поиска. См. [формулу и ограничения](methodology/scoring.md).
 
 <!-- research:end -->
 

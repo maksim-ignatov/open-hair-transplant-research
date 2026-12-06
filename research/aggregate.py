@@ -17,13 +17,16 @@ def export_rankings(data):
     as_of, first_year = reporting_period(data)
     require(as_of, "rankings export requires a dated pilot snapshot")
     rows = []
-    for (country, category, entity, aspect), contributions in sorted(outcomes(data).items()):
+    mature_outcomes = outcomes(data, result_min_followup=12)
+    for (country, category, entity, aspect), early_contributions in sorted(outcomes(data).items()):
         if category != "all" or aspect != "result":
             continue
+        mature = mature_outcomes.get((country, category, entity, aspect), [])
+        contributions = mature or early_contributions
         baseline = summarize(data, contributions, "baseline")
         if baseline.score is None:
             continue
-        strict = summarize(data, contributions, "strict")
+        strict = summarize(data, contributions, "strict") if mature else None
         subject = data.entities[entity]
         rows.append({
             "country": country,
@@ -31,7 +34,8 @@ def export_rankings(data):
             "name": subject["name"],
             "city": subject.get("city"),
             "baseline": signal_input(baseline),
-            "strict": signal_input(strict) if strict.score is not None else None,
+            "strict": signal_input(strict) if strict and strict.score is not None else None,
+            "followup": "mature" if mature else "early",
         })
     snapshot = {
         "schema": 1, "methodology": config["version"], "as_of": as_of,
@@ -67,7 +71,10 @@ def validate_rankings(snapshot, config):
             "rankings window differs from configuration")
     seen = set()
     for row in items(snapshot["subjects"]):
-        keys(row, "country kind name city baseline strict")
+        keys(row, "country kind name city baseline strict", "followup")
+        choices(row.get("followup", "mature"), {"mature", "early"})
+        require(row.get("followup", "mature") != "early" or row["strict"] is None,
+                "early-only rankings cannot have a strict score")
         country = choices(row["country"], config["countries"])
         kind = choices(row["kind"], {"clinic", "surgeon"})
         name = value(row["name"], PUBLIC_NAME)
@@ -81,15 +88,15 @@ def validate_rankings(snapshot, config):
         seen.add(identity)
         ranking_score(config, row["baseline"])
         if row["strict"] is not None:
-            ranking_score(config, row["strict"])
+            ranking_score(config, row["strict"], strict=True)
 
 
-def ranking_score(config, signal):
+def ranking_score(config, signal, *, strict=False):
     keys(signal, "groups weight signed_weight")
     groups = integer(signal["groups"], 1)
     weight = Decimal(value(signal["weight"], NUMBER))
     signed = Decimal(value(signal["signed_weight"], NUMBER))
     require(0 < weight <= groups and abs(signed) <= weight, "invalid aggregate outcome weights")
-    score = aggregate_score(config, groups, weight, signed)
+    score = aggregate_score(config, groups, weight, signed, strict=strict)
     require(score is not None, "rankings signal is below the publication threshold")
     return score

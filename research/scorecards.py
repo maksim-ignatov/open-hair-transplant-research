@@ -65,8 +65,7 @@ def validate_scorecards(cards, snapshot, config):
             require(Decimal("0") < weight <= Decimal("1"), "scorecard group weight must be in (0, 1]")
             group_total += weight
             signed_total += weight * {"positive": 1, "mixed": 0, "negative": -1}[group["direction"]]
-            if card["kind"] == "clinic":
-                require("audit" in group, "every clinic group needs a linked public audit")
+            require("audit" in group, "every group needs a linked public audit")
             if "audit" in group:
                 audit = group["audit"]
                 keys(audit, "id finding interpretation weight_class limitations", "sources source_status")
@@ -79,10 +78,9 @@ def validate_scorecards(cards, snapshot, config):
                             "public group audits must not contain links or contact details")
                 require(audit["weight_class"] in config["weights"]["baseline"],
                         "unknown scorecard weight class")
-                if card["kind"] == "clinic":
-                    require(isinstance(audit.get("sources"), list) and audit["sources"],
-                            "every clinic group needs a primary source")
-                    value(audit.get("source_status"))
+                require(isinstance(audit.get("sources"), list) and audit["sources"],
+                        "every group needs a primary source")
+                value(audit.get("source_status"))
                 for source in audit.get("sources", []):
                     keys(source, "label url")
                     value(source["label"])
@@ -101,7 +99,7 @@ def validate_scorecards(cards, snapshot, config):
         require(weight == Decimal(baseline["weight"]) and signed == Decimal(baseline["signed_weight"]),
                 f"scorecard weights differ from ranking: {card['name']}")
         if row["strict"] is not None:
-            ranking_score(config, row["strict"])
+            ranking_score(config, row["strict"], strict=True)
 
 
 def read_scorecards(path, snapshot, config):
@@ -130,8 +128,8 @@ def render_scorecards(cards, snapshot, config):
         lines = [
             f"# {md(card['name'])} · разбор балла", "",
             f"Страна операции: **{md(config['countries'][card['country']])}**. "
-            f"Тип: **{('клиника' if card['kind'] == 'clinic' else 'хирург')}**. "
-            + (f"Город: **{md(card['city'])}**." if card["city"] else ""), "",
+            f"Тип: **{('клиника' if card['kind'] == 'clinic' else 'хирург')}**."
+            + (f" Город: **{md(card['city'])}**." if card["city"] else ""), "",
             group_intro, "",
             *table(("Группа", "Направление", "Вес"), group_rows), "",
             f"**Итого:** {row['baseline']['groups']} групп · вес "
@@ -139,12 +137,17 @@ def render_scorecards(cards, snapshot, config):
             f"базовый балл {ranking_score(config, row['baseline']):.1f}.", "",
         ]
         strict = row["strict"]
+        if row.get("followup", "mature") == "early":
+            lines.append("**Ранний результат:** наблюдение 6–11 месяцев; балл может измениться. Годовой итог пока недоступен.")
+        elif (row["baseline"]["groups"] < config["strict_minimum_independent_groups"] or
+              Decimal(row["baseline"]["weight"]) < config["strict_minimum_total_weight"]):
+            lines.append("**Предварительный результат:** малая выборка; балл может существенно измениться.")
         if strict is None:
             lines.append("Строгий сценарий не прошёл установленный порог выборки.")
         else:
             lines.append(
                 f"**Строгий сценарий:** {strict['groups']} групп · вес {strict['weight']} · "
-                f"знаковый вес {strict['signed_weight']} · балл {ranking_score(config, strict):.1f}."
+                f"знаковый вес {strict['signed_weight']} · балл {ranking_score(config, strict, strict=True):.1f}."
             )
         lines.extend((
             "", "Разборы групп содержат ссылки на первичные источники и ограничения их проверки. "

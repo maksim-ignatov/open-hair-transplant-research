@@ -268,7 +268,7 @@ def aggregate_rankings(config, snapshot, country_filter=None, min_score=None, sc
                     rows.append((str(place), label, f"{base:.1f}",
                                  f"{ranking_score(config, strict):.1f}" if strict else "—",
                                  str(row["baseline"]["groups"])))
-                lines.extend((*table(("Место", "🏆 Название", "Баллы", "Строгий сценарий",
+                lines.extend((*table(("🏆", "Название", "Баллы", "Строгий сценарий",
                                       "Независимые группы"), rows), ""))
     lines.extend((
         f"Срез на **{snapshot['as_of']} · UTC**, операции с **{snapshot['first_year']}** года.",

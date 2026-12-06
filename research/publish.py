@@ -265,15 +265,19 @@ def aggregate_rankings(config, snapshot, country_filter=None, min_score=None, sc
                         scorecard_id = scorecard_ids[row["country"], row["kind"], row["name"].casefold(),
                                                      (row["city"] or "").casefold()]
                         label = link(label, f"research/scorecards/{scorecard_id}.md")
+                    coverage = f"{row['baseline']['groups']} · {row['baseline']['weight']}"
+                    if scorecard_ids is not None:
+                        coverage = link(coverage, f"research/scorecards/{scorecard_id}.md")
                     rows.append((str(place), label, f"{base:.1f}",
                                  f"{ranking_score(config, strict):.1f}" if strict else "—",
-                                 str(row["baseline"]["groups"])))
+                                 coverage))
                 lines.extend((*table(("🏆", "Название", "Баллы", "Строгий сценарий",
-                                      "Независимые группы"), rows), ""))
+                                      "Покрытие · группы / вес"), rows), ""))
     lines.extend((
         f"Срез на **{snapshot['as_of']} · UTC**, операции с **{snapshot['first_year']}** года.",
         "Баллы описывают собранные свидетельства. Прочерк означает, что строгий сценарий не прошёл порог. "
         "Рейтинг включает только клиники и хирургов с достаточной выборкой. "
+        "Покрытие — число независимых групп и сумма их весов; это не доля всех пациентов и не полнота поиска. "
         "См. [формулу и ограничения](methodology/scoring.md).",
     ))
     return lines

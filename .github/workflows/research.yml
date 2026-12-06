@@ -83,7 +83,7 @@ jobs:
             git switch --detach FETCH_HEAD
             python -m unittest discover -s tests
             python -m research build
-            git add -- README.md COVERAGE.md EVIDENCE.md RISKS.md
+            git add -- README.md COVERAGE.md EVIDENCE.md RISKS.md research/scorecards research/group-audits
             if git diff --cached --quiet; then
               exit 0
             fi

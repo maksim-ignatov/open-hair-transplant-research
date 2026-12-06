@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 from urllib.parse import quote, urlsplit
 
+from .aggregate import ranking_score
 from .entity_search import entity_history
 from .model import pending_followups, require, source_key, visit_key
 from .score import case_categories, case_period, outcomes, reporting_period, stale_reports, summarize
@@ -231,7 +232,39 @@ def clinic_catalog(data, country_filter):
     ]
 
 
-def rankings(data, country_filter=None, tags=(), min_score=None):
+def aggregate_rankings(config, snapshot, country_filter=None, min_score=None):
+    lines = [
+        "", "### Топ по сообщаемому результату", "",
+        f"Срез на **{snapshot['as_of']} · UTC**, операции с **{snapshot['first_year']}** года.",
+        "Баллы описывают собранные свидетельства. Покрытие опубликованных источников приведено ниже. "
+        "Прочерк означает, что строгий сценарий не прошёл порог расчёта.", "",
+    ]
+    subjects = [(row, ranking_score(config, row["baseline"])) for row in snapshot["subjects"]]
+    for country, label in config["countries"].items():
+        if country_filter and country_filter != country:
+            continue
+        lines.extend((f"#### {country_flag(country)} {md(label)}", ""))
+        for kind, title in KIND.items():
+            lines.extend((f"##### {title}", ""))
+            results = [(row, base) for row, base in subjects
+                       if row["country"] == country and row["kind"] == kind
+                       and (min_score is None or base >= min_score)]
+            results.sort(key=lambda pair: (-pair[1], -pair[0]["baseline"]["groups"],
+                                           pair[0]["name"].casefold(), pair[0]["city"] or ""))
+            if not results:
+                lines.extend(("В текущей выборке нет оценок для таблицы.", ""))
+                continue
+            rows = []
+            for row, base in results:
+                strict = row["strict"]
+                rows.append((subject_name(row), f"{base:.1f}",
+                             f"{ranking_score(config, strict):.1f}" if strict else "—",
+                             str(row["baseline"]["groups"])))
+            lines.extend((*table(("Название", "Баллы", "Строгий сценарий", "Независимые группы"), rows), ""))
+    return lines
+
+
+def rankings(data, country_filter=None, tags=(), min_score=None, snapshot=None):
     config = data.config
     show_scores = config["stage"] in SCORED_STAGES
     require(min_score is None or show_scores, "outcome score filtering is available in pilot and ratings stages")
@@ -277,7 +310,7 @@ def rankings(data, country_filter=None, tags=(), min_score=None):
         f"Версия методики **{md(config['version'])}**. Стадия **{stage}**.",
         "",
         *description,
-        "",
+        *(aggregate_rankings(config, snapshot, country_filter, min_score) if snapshot and not tags else [""]),
         "### Покрытие по странам",
         "",
         *table(("Страна", "URL", "Случаи в срезе", "История", "Без года"), country_rows),
@@ -295,7 +328,8 @@ def rankings(data, country_filter=None, tags=(), min_score=None):
     history = (list(archive_rows(data, accepted, first_year, country_filter, tags, current_results))
                if min_score is None else [])
     if not buckets:
-        lines.extend(("", "### Клиники и хирурги", "", empty_message))
+        heading = "Карточки опубликованных случаев" if snapshot and not tags else "Клиники и хирурги"
+        lines.extend(("", f"### {heading}", "", empty_message))
     latest_confirmed = {}
     for visit in data.visits.values():
         if visit.get("verdict") == "same":
@@ -520,7 +554,7 @@ def risks(data):
     return "\n".join([*lines, ""])
 
 
-def render(data, root: Path, check=False):
+def render(data, root: Path, check=False, snapshot=None):
     path = root / "README.md"
     readme = path.read_text(encoding="utf-8")
     require(readme.count(START) == readme.count(END) == 1 and readme.index(START) < readme.index(END),
@@ -528,7 +562,7 @@ def render(data, root: Path, check=False):
     before = readme.split(START, 1)[0]
     after = readme.split(END, 1)[1]
     expected = {
-        path: f"{before}{START}\n\n{rankings(data)}\n\n{END}{after}",
+        path: f"{before}{START}\n\n{rankings(data, snapshot=snapshot)}\n\n{END}{after}",
         root / "COVERAGE.md": coverage(data),
         root / "EVIDENCE.md": evidence(data),
         root / "RISKS.md": risks(data),

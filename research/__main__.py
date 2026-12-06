@@ -9,6 +9,7 @@ from pathlib import Path
 from shutil import copytree
 import sys
 
+from .aggregate import export_rankings, read_rankings
 from .captions import read_captions
 from .entity_search import entity_history, latest_visits
 from .model import (
@@ -49,6 +50,7 @@ def parser():
     validate.add_argument("--candidate", type=Path, help="check one additional JSON package without saving it")
     pilot = commands.add_parser("init-pilot", help="create an empty local pilot workspace outside Git")
     pilot.add_argument("directory", type=Path)
+    commands.add_parser("export-rankings", help="export aggregate results from a local pilot")
     build = commands.add_parser("build", help="publish Markdown locally from validated inputs")
     build.add_argument("--check", action="store_true", help="verify generated files without writing")
     report = commands.add_parser("report", help="preview filtered results for the current stage")
@@ -136,6 +138,12 @@ def main(argv=None):
         root = args.root
         candidate = args.candidate if args.command == "validate" else None
         data = load_dataset(root / "data/methodology.json", root / "data/runs", candidate=candidate)
+        snapshot = None
+        if args.command in {"validate", "build", "report"}:
+            snapshot = read_rankings(root / "data/rankings.json", data.config)
+        if args.command == "export-rankings":
+            show(export_rankings(data))
+            return 0
         if getattr(args, "country", None):
             require(args.country in data.config["countries"], f"unknown country: {args.country}")
         if args.command in {"search", "recheck"}:
@@ -178,7 +186,7 @@ def main(argv=None):
             print(f"{prefix}: {len(data.runs)} runs, {len(data.reports)} reports, "
                   f"{len(data.active_cases())} active cases")
         elif args.command == "build":
-            changed = render(data, root, args.check)
+            changed = render(data, root, args.check, snapshot)
             print(", ".join(changed) if changed else "Generated files are current")
         elif args.command == "report":
             require("all" not in args.tag and set(args.tag) <= category_labels(data.config).keys(),
@@ -187,7 +195,7 @@ def main(argv=None):
             if args.sensitivity:
                 print(sensitivity_report(data, args.country, tags))
             else:
-                print(rankings(data, args.country, tags, args.min_score))
+                print(rankings(data, args.country, tags, args.min_score, snapshot))
     except (OSError, ValueError) as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1

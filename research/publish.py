@@ -232,13 +232,16 @@ def clinic_catalog(data, country_filter):
     ]
 
 
+def methodology_heading(config):
+    return f"Версия методики **{md(config['version'])}**. Стадия **{STAGE_LABEL[config['stage']]}**."
+
+
 def aggregate_rankings(config, snapshot, country_filter=None, min_score=None):
     lines = [
         "", "### Топ по сообщаемому результату", "",
         f"Срез на **{snapshot['as_of']} · UTC**, операции с **{snapshot['first_year']}** года.",
         "Баллы описывают собранные свидетельства. Прочерк означает, что строгий сценарий не прошёл порог. "
         "Рейтинг включает только клиники и хирургов с достаточной выборкой. "
-        "Ниже приведено покрытие источников, опубликованных в репозитории. "
         "См. [формулу и ограничения](methodology/scoring.md).", "",
     ]
     subjects = defaultdict(list)
@@ -294,7 +297,6 @@ def rankings(data, country_filter=None, tags=(), min_score=None, snapshot=None):
         country_rows.append((country_flag(country), str(len(urls)), str(case_counts["current"]),
                              str(case_counts["historical"]), str(case_counts["undated"])))
 
-    stage = STAGE_LABEL[config["stage"]]
     description = [
         "Профили показывают разобранные свидетельства и отсортированы по названию.",
         "Число групп учитывает известные зависимости между случаями. См. [методику](methodology/scoring.md).",
@@ -315,7 +317,7 @@ def rankings(data, country_filter=None, tags=(), min_score=None, snapshot=None):
     show_aggregate = snapshot is not None and not tags
     intro = aggregate_rankings(config, snapshot, country_filter, min_score) if show_aggregate else ["", *description, ""]
     lines = [
-        f"Версия методики **{md(config['version'])}**. Стадия **{stage}**.",
+        methodology_heading(config),
         *intro,
         "### Покрытие по странам",
         "",
@@ -566,8 +568,11 @@ def render(data, root: Path, check=False, snapshot=None):
             "README must contain one ordered pair of research markers")
     before = readme.split(START, 1)[0]
     after = readme.split(END, 1)[1]
+    content = (rankings(data) if snapshot is None else "\n".join(
+        [methodology_heading(data.config), *aggregate_rankings(data.config, snapshot)],
+    ).rstrip())
     expected = {
-        path: f"{before}{START}\n\n{rankings(data, snapshot=snapshot)}\n\n{END}{after}",
+        path: f"{before}{START}\n\n{content}\n\n{END}{after}",
         root / "COVERAGE.md": coverage(data),
         root / "EVIDENCE.md": evidence(data),
         root / "RISKS.md": risks(data),

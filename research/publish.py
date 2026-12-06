@@ -236,24 +236,29 @@ def aggregate_rankings(config, snapshot, country_filter=None, min_score=None):
     lines = [
         "", "### Топ по сообщаемому результату", "",
         f"Срез на **{snapshot['as_of']} · UTC**, операции с **{snapshot['first_year']}** года.",
-        "Баллы описывают собранные свидетельства. Покрытие опубликованных источников приведено ниже. "
-        "Прочерк означает, что строгий сценарий не прошёл порог расчёта.", "",
+        "Баллы описывают собранные свидетельства. Прочерк означает, что строгий сценарий не прошёл порог. "
+        "Рейтинг включает только клиники и хирургов с достаточной выборкой. "
+        "Ниже приведено покрытие источников, опубликованных в репозитории. "
+        "См. [формулу и ограничения](methodology/scoring.md).", "",
     ]
-    subjects = [(row, ranking_score(config, row["baseline"])) for row in snapshot["subjects"]]
+    subjects = defaultdict(list)
+    for row in snapshot["subjects"]:
+        base = ranking_score(config, row["baseline"])
+        if (country_filter is None or row["country"] == country_filter) and (min_score is None or base >= min_score):
+            subjects[row["country"], row["kind"]].append((row, base))
+    if not subjects:
+        return [*lines, "В выбранной выборке нет оценок для таблицы.", ""]
     for country, label in config["countries"].items():
-        if country_filter and country_filter != country:
+        if not any((country, kind) in subjects for kind in KIND):
             continue
         lines.extend((f"#### {country_flag(country)} {md(label)}", ""))
         for kind, title in KIND.items():
+            results = subjects.get((country, kind))
+            if not results:
+                continue
             lines.extend((f"##### {title}", ""))
-            results = [(row, base) for row, base in subjects
-                       if row["country"] == country and row["kind"] == kind
-                       and (min_score is None or base >= min_score)]
             results.sort(key=lambda pair: (-pair[1], -pair[0]["baseline"]["groups"],
                                            pair[0]["name"].casefold(), pair[0]["city"] or ""))
-            if not results:
-                lines.extend(("В текущей выборке нет оценок для таблицы.", ""))
-                continue
             rows = []
             for row, base in results:
                 strict = row["strict"]
@@ -307,11 +312,11 @@ def rankings(data, country_filter=None, tags=(), min_score=None, snapshot=None):
         description = ["База готовится к пилоту. Проверенные случаи появятся здесь после сверки."]
     elif as_of:
         description.insert(0, f"**Срез на {as_of} · UTC**. Текущие таблицы включают операции с **{first_year}** года.")
+    show_aggregate = snapshot is not None and not tags
+    intro = aggregate_rankings(config, snapshot, country_filter, min_score) if show_aggregate else ["", *description, ""]
     lines = [
         f"Версия методики **{md(config['version'])}**. Стадия **{stage}**.",
-        "",
-        *description,
-        *(aggregate_rankings(config, snapshot, country_filter, min_score) if snapshot and not tags else [""]),
+        *intro,
         "### Покрытие по странам",
         "",
         *table(("Страна", "URL", "Случаи в срезе", "История", "Без года"), country_rows),
@@ -328,9 +333,8 @@ def rankings(data, country_filter=None, tags=(), min_score=None, snapshot=None):
                      else "В текущем срезе пока нет результатов для таблицы.")
     history = (list(archive_rows(data, accepted, first_year, country_filter, tags, current_results))
                if min_score is None else [])
-    if not buckets:
-        heading = "Карточки опубликованных случаев" if snapshot and not tags else "Клиники и хирурги"
-        lines.extend(("", f"### {heading}", "", empty_message))
+    if not buckets and not show_aggregate:
+        lines.extend(("", "### Клиники и хирурги", "", empty_message))
     latest_confirmed = {}
     for visit in data.visits.values():
         if visit.get("verdict") == "same":

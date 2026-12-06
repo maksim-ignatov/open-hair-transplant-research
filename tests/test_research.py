@@ -7,7 +7,7 @@ import unittest
 
 from fixtures import RECHECK, REPO, REVIEW, SEARCH, SECOND_SEARCH, batch, decision, populate, report, write_json
 from research.model import Invalid, author_tag, canonical_url, load_dataset
-from research.score import outcomes, summarize
+from research.score import independent_groups, outcomes, report_weight, summarize
 
 
 class ResearchTest(unittest.TestCase):
@@ -91,6 +91,27 @@ class ResearchTest(unittest.TestCase):
             write_json(public / "data/methodology.json", config)
             ranking_path = public / "data/rankings.json"
             write_json(ranking_path, snapshot)
+            dataset = load_dataset(self.config, self.runs)
+            cards = []
+            contributions = outcomes(dataset)
+            for row in snapshot["subjects"]:
+                entity = next(ref for ref, subject in dataset.entities.items()
+                              if subject["name"] == row["name"] and subject["kind"] == row["kind"])
+                cohort = contributions[row["country"], "all", entity, "result"]
+                weighted = {
+                    contribution: max(report_weight(dataset, ref, dataset.config["weights"]["baseline"])
+                                       for ref in contribution.reports)
+                    for contribution in cohort
+                }
+                group_rows = []
+                for group in independent_groups(dataset, list(weighted)):
+                    directions = {contribution.direction for contribution in group}
+                    direction = directions.pop() if len(directions) == 1 else "mixed"
+                    weight = max(weighted[contribution] for contribution in group)
+                    group_rows.append({"direction": direction, "weight": format(weight, "f")})
+                cards.append({**{key: row[key] for key in ("country", "kind", "name", "city")},
+                              "id": f"fixture-{row['kind']}-{len(cards)}", "groups": group_rows})
+            write_json(public / "data/scorecards.json", {"schema": 1, "subjects": cards})
             (public / "README.md").write_text("<!-- research:begin -->\n<!-- research:end -->\n")
             self.cli("validate", root=public)
             self.cli("build", root=public)
@@ -100,9 +121,20 @@ class ResearchTest(unittest.TestCase):
             self.assertNotIn("### Каталог клиник", readme)
             self.assertNotIn("### Карточки опубликованных случаев", readme)
             self.assertIn("### Покрытие по странам", self.cli("report", root=public).stdout)
-            self.assertIn("| Вымышленная клиника (Вымышленный город) | 60.0 | — | 3 |", readme)
-            self.assertIn("| Вымышленный хирург | 60.0 | — | 3 |", readme)
+            self.assertIn("[Вымышленная клиника (Вымышленный город)](<research/scorecards/fixture-clinic-0.md>)",
+                          readme)
+            self.assertIn("[Вымышленный хирург](<research/scorecards/fixture-surgeon-1.md>)", readme)
+            self.assertIn("| 60.0 | — | 3 |", readme)
+            self.assertIn("research/scorecards/fixture-clinic-0.md", readme)
+            self.assertIn("| Группа 1 |", (public / "research/scorecards/fixture-clinic-0.md").read_text())
             self.cli("build", "--check", root=public)
+            scorecards_path = public / "data/scorecards.json"
+            valid_cards = json.loads(scorecards_path.read_text())
+            changed_cards = json.loads(scorecards_path.read_text())
+            changed_cards["subjects"][0]["groups"][0]["weight"] = "0.01"
+            write_json(scorecards_path, changed_cards)
+            self.assertIn("scorecard weights differ", self.cli("validate", check=False, root=public).stderr)
+            write_json(scorecards_path, valid_cards)
             snapshot["subjects"][0]["source"] = "https://private.example/case"
             write_json(ranking_path, snapshot)
             self.assertIn("unknown fields", self.cli("validate", check=False, root=public).stderr)

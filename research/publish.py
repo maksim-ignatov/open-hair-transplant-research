@@ -1,6 +1,8 @@
 """Render the public tables and their audit trail from the same snapshot."""
 
 from collections import Counter, defaultdict
+from dataclasses import replace
+from decimal import Decimal
 import html
 from pathlib import Path
 import re
@@ -88,6 +90,7 @@ def sensitivity_report(data, country_filter=None, tags=()):
         "В каждой ячейке указаны балл, число групп и сумма весов.",
         "Изменения показаны относительно базового сценария.",
         f"Порог балла · от {config['minimum_independent_groups']} групп и веса {config['minimum_total_weight']}.",
+        f"Для строгих весов · от {config['strict_minimum_independent_groups']} групп и веса {config['strict_minimum_total_weight']}.",
     ]
     if as_of:
         lines.extend(("", f"Срез на **{as_of} · UTC**, операции с **{first_year}** года."))
@@ -109,6 +112,10 @@ def sensitivity_report(data, country_filter=None, tags=()):
         weights = summarize(data, contributions, "strict", match_cross_platform=False)
         linkage = summarize(data, contributions, "baseline", match_cross_platform=True)
         strict = summarize(data, contributions, "strict")
+        if aspect == "result" and not any((data.reports[ref]["followup_months"] or 0) >= 12
+                                          for c in contributions for ref in c.reports):
+            weights = replace(weights, score=None)
+            strict = replace(strict, score=None)
         rows.append((
             md(config["countries"][country]), subject_name(data.entities[entity]),
             md(config["aspects"][aspect]["label"]), sensitivity_cell(baseline),
@@ -268,15 +275,20 @@ def aggregate_rankings(config, snapshot, country_filter=None, min_score=None, sc
                     coverage = f"{row['baseline']['groups']} · {row['baseline']['weight']}"
                     if scorecard_ids is not None:
                         coverage = link(coverage, f"research/scorecards/{scorecard_id}.md")
-                    rows.append((str(place), label, f"{base:.1f}",
-                                 f"{ranking_score(config, strict):.1f}" if strict else "—",
+                    preliminary = (row["baseline"]["groups"] < config["strict_minimum_independent_groups"] or
+                                   Decimal(row["baseline"]["weight"]) < config["strict_minimum_total_weight"])
+                    early = row.get("followup", "mature") == "early"
+                    score = f"{base:.1f}" + (" · ранний" if early else " · предварительно" if preliminary else "")
+                    rows.append((str(place), label, score,
+                                 f"{ranking_score(config, strict, strict=True):.1f}" if strict else "—",
                                  coverage))
                 lines.extend((*table(("🏆", "Название", "Баллы", "Строгий сценарий",
                                       "Покрытие · группы / вес"), rows), ""))
     lines.extend((
         f"Срез на **{snapshot['as_of']} · UTC**, операции с **{snapshot['first_year']}** года.",
         "Баллы описывают собранные свидетельства. Прочерк означает, что строгий сценарий не прошёл порог. "
-        "Рейтинг включает только клиники и хирургов с достаточной выборкой. "
+        "Предварительный балл основан на малой выборке. Ранний балл основан на наблюдениях 6–11 месяцев. "
+        "Оба могут заметно измениться. "
         "Покрытие — число независимых групп и сумма их весов; это не доля всех пациентов и не полнота поиска. "
         "См. [формулу и ограничения](methodology/scoring.md).",
     ))
@@ -379,6 +391,9 @@ def rankings(data, country_filter=None, tags=(), min_score=None, snapshot=None):
                         evidence = case_links(refs)
                         if show_scores:
                             strict = summarize(data, contributions, "strict")
+                            if aspect == "result" and not any((data.reports[ref]["followup_months"] or 0) >= 12
+                                                               for c in contributions for ref in c.reports):
+                                strict = replace(strict, score=None)
                             metrics = (score_text(baseline), score_text(strict),
                                        f"{baseline.positive} / {baseline.mixed} / {baseline.negative}",
                                        f"{baseline.weight:.2f}")

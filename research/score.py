@@ -67,7 +67,7 @@ def case_period(case, first_year):
     return "historical" if first_year is not None and year < first_year else "current"
 
 
-def outcomes(data, filters=()):
+def outcomes(data, filters=(), *, result_min_followup=None):
     """Collect eligible contributions by country, cohort, entity and outcome."""
     buckets = defaultdict(list)
     stale = stale_reports(data)
@@ -84,6 +84,8 @@ def outcomes(data, filters=()):
             if stale.intersection(conclusion["supports"]):
                 continue
             minimum = data.config["aspects"][conclusion["aspect"]]["min_followup_months"]
+            if conclusion["aspect"] == "result" and result_min_followup is not None:
+                minimum = result_min_followup
             supports = tuple(
                 ref for ref in conclusion["supports"]
                 if not minimum or (data.reports[ref]["followup_months"] or 0) >= minimum
@@ -94,6 +96,11 @@ def outcomes(data, filters=()):
             contribution = Contribution(case_ref, conclusion["direction"], supports, tuple(case["dependencies"]))
             for tag in categories:
                 buckets[country, tag, entity, conclusion["aspect"]].append(contribution)
+    if result_min_followup is None and data.config["aspects"]["result"]["min_followup_months"] < 12:
+        mature = outcomes(data, filters, result_min_followup=12)
+        for key, contributions in mature.items():
+            if key[3] == "result":
+                buckets[key] = contributions
     return buckets
 
 
@@ -159,12 +166,14 @@ def summarize(data, contributions, profile, *, match_cross_platform=None):
         count[direction] += 1
         weight_sum += weight
         signed_sum += weight * DIRECTIONS[direction]
-    score = aggregate_score(config, len(groups), weight_sum, signed_sum)
+    score = aggregate_score(config, len(groups), weight_sum, signed_sum, strict=profile == "strict")
     return Signal(score, count["positive"], count["mixed"], count["negative"], weight_sum, signed_sum)
 
 
-def aggregate_score(config, groups, weight, signed_weight):
-    if groups < config["minimum_independent_groups"] or weight < config["minimum_total_weight"]:
+def aggregate_score(config, groups, weight, signed_weight, *, strict=False):
+    min_groups = config.get("strict_minimum_independent_groups", config["minimum_independent_groups"]) if strict else config["minimum_independent_groups"]
+    min_weight = config.get("strict_minimum_total_weight", config["minimum_total_weight"]) if strict else config["minimum_total_weight"]
+    if groups < min_groups or weight < min_weight:
         return None
     return 50 * (1 + signed_weight / (Decimal(config["prior_weight"]) + weight))
 

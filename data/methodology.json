@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": "0.2",
+  "version": "0.3",
   "stage": "ratings",
   "current_window_years": 5,
   "report_as_of": null,
@@ -28,7 +28,7 @@
     "complexity:limited-donor": "Ограниченная донорская зона"
   },
   "aspects": {
-    "result": {"label": "Сообщаемый результат", "min_followup_months": 12},
+    "result": {"label": "Сообщаемый результат", "min_followup_months": 6},
     "recovery": {"label": "Сообщаемое восстановление", "min_followup_months": 0},
     "care": {"label": "Опыт общения и сопровождения", "min_followup_months": 0}
   },
@@ -51,7 +51,9 @@
     }
   },
   "source_multipliers": {},
-  "minimum_independent_groups": 3,
-  "minimum_total_weight": 1.5,
+  "minimum_independent_groups": 1,
+  "minimum_total_weight": 0.15,
+  "strict_minimum_independent_groups": 3,
+  "strict_minimum_total_weight": 1.5,
   "prior_weight": 2
 }

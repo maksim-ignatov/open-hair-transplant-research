@@ -1,4 +1,5 @@
 import json
+from decimal import Decimal
 from pathlib import Path
 import subprocess
 import sys
@@ -7,7 +8,8 @@ import unittest
 
 from fixtures import RECHECK, REPO, REVIEW, SEARCH, SECOND_SEARCH, batch, decision, populate, report, write_json
 from research.model import Invalid, author_tag, canonical_url, load_dataset
-from research.score import independent_groups, outcomes, report_weight, summarize
+from research.score import aggregate_score, independent_groups, outcomes, report_weight, summarize
+from research.aggregate import export_rankings, validate_rankings
 
 
 class ResearchTest(unittest.TestCase):
@@ -30,6 +32,37 @@ class ResearchTest(unittest.TestCase):
 
     def get(self, identifier):
         return json.loads((self.runs / f"{identifier}.json").read_text(encoding="utf-8"))
+
+    def test_preliminary_early_result_and_mature_priority(self):
+        data = load_dataset(self.config, self.runs)
+        for ref, case in data.active_cases().items():
+            if ref != f"{REVIEW}:one":
+                case["status"] = "hold"
+        report = data.reports[f"{SEARCH}:one"]
+        report["followup_months"] = 8
+        early = export_rankings(data)
+        self.assertEqual(len(early["subjects"]), 2)
+        for row in early["subjects"]:
+            self.assertEqual(row["followup"], "early")
+            self.assertEqual(row["baseline"]["groups"], 1)
+            self.assertIsNone(row["strict"])
+        report["followup_months"] = 14
+        data.cases[f"{REVIEW}:two"]["status"] = "accepted"
+        data.reports[f"{SEARCH}:two"]["followup_months"] = 8
+        mature = export_rankings(data)
+        self.assertTrue(all(row["followup"] == "mature" for row in mature["subjects"]))
+        self.assertTrue(all(row["baseline"]["groups"] == 1 for row in mature["subjects"]))
+        data.cases[f"{REVIEW}:two"]["status"] = "hold"
+        report["followup_months"] = 5
+        self.assertEqual(export_rankings(data)["subjects"], [])
+        early["subjects"][0]["strict"] = early["subjects"][0]["baseline"]
+        with self.assertRaises(Invalid):
+            validate_rankings(early, data.config)
+
+        positive = aggregate_score(data.config, 1, Decimal("0.35"), Decimal("0.35"))
+        negative = aggregate_score(data.config, 1, Decimal("0.35"), Decimal("-0.35"))
+        self.assertEqual(positive + negative, Decimal("100"))
+        self.assertIsNone(aggregate_score(data.config, 1, Decimal("0.35"), Decimal("0.35"), strict=True))
 
     def put(self, run):
         write_json(self.runs / f"{run['id']}.json", run)
@@ -110,9 +143,8 @@ class ResearchTest(unittest.TestCase):
                     weight = max(weighted[contribution] for contribution in group)
                     group_rows.append({"direction": direction, "weight": format(weight, "f")})
                 card_id = f"fixture-{row['kind']}-{len(cards)}"
-                if row["kind"] == "clinic":
-                    for group_index, group in enumerate(group_rows, 1):
-                        group["audit"] = {
+                for group_index, group in enumerate(group_rows, 1):
+                    group["audit"] = {
                             "id": f"{card_id}-group-{group_index}",
                             "finding": "A synthetic author reports a follow-up.",
                             "interpretation": "The synthetic report supports the recorded direction.",
@@ -167,7 +199,7 @@ class ResearchTest(unittest.TestCase):
             missing_audit = json.loads(scorecards_path.read_text())
             del missing_audit["subjects"][0]["groups"][1]["audit"]
             write_json(scorecards_path, missing_audit)
-            self.assertIn("every clinic group needs a linked public audit",
+            self.assertIn("every group needs a linked public audit",
                           self.cli("validate", check=False, root=public).stderr)
             write_json(scorecards_path, valid_cards)
             changed_cards = json.loads(scorecards_path.read_text())
@@ -543,10 +575,10 @@ class ResearchTest(unittest.TestCase):
         self.put(source)
 
         result = self.cli("report", "--sensitivity", "--country", "TR", "--tag", "area:hairline").stdout
-        self.assertIn("Порог балла · от 3 групп и веса 1.5", result)
+        self.assertIn("Порог балла · от 1 групп и веса 0.15", result)
         self.assertIn("Передняя линия", result)
         self.assertIn("| 57.0 · 3 / 2.65 | 54.0 (-3.0) · 3 / 2.35 | "
-                      "— ↓ снят · 2 / 2.00 | — ↓ снят · 2 / 2.00 |", result)
+                      "50.0 (-7.0) · 2 / 2.00 | — ↓ снят · 2 / 2.00 |", result)
         self.assertEqual(result.count("Сообщаемый результат"), 2)
         self.assertNotIn("Вымышленная клиника", self.cli("report", "--sensitivity", "--country", "RU").stdout)
 

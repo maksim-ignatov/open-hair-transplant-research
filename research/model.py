@@ -133,7 +133,7 @@ def read_config(path):
     config = read_json(path)
     keys(config, "schema version stage countries categories aspects weights source_multipliers "
                  "minimum_independent_groups minimum_total_weight prior_weight",
-         "current_window_years report_as_of")
+         "current_window_years report_as_of strict_minimum_independent_groups strict_minimum_total_weight")
     require(type(config["schema"]) is int and config["schema"] == 1, "unsupported schema")
     value(config["version"])
     choices(config["stage"], {"draft", "pilot", "profiles", "ratings"})
@@ -162,8 +162,11 @@ def read_config(path):
     for host, multiplier in multipliers.items():
         value(host, HOSTNAME)
         multipliers[host] = _weight(multiplier, maximum=1)
-    integer(config["minimum_independent_groups"], 2)
+    integer(config["minimum_independent_groups"], 1)
     require(_weight(config["minimum_total_weight"]) > 0, "minimum total weight must be positive")
+    integer(config.setdefault("strict_minimum_independent_groups", config["minimum_independent_groups"]), 1)
+    require(_weight(config.setdefault("strict_minimum_total_weight", config["minimum_total_weight"])) > 0,
+            "strict minimum total weight must be positive")
     require(_weight(config["prior_weight"]) > 0, "prior weight must be positive")
     return config
 

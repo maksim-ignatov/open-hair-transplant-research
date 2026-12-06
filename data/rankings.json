@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "methodology": "0.2",
+  "methodology": "0.3",
   "as_of": "2026-12-06",
   "first_year": 2022,
   "subjects": [
@@ -14,7 +14,21 @@
         "weight": "1.65",
         "signed_weight": "1.65"
       },
-      "strict": null
+      "strict": null,
+      "followup": "mature"
+    },
+    {
+      "country": "RU",
+      "kind": "surgeon",
+      "name": "Юлия Витальевна Кузьменко",
+      "city": null,
+      "baseline": {
+        "groups": 1,
+        "weight": "0.35",
+        "signed_weight": "0.35"
+      },
+      "strict": null,
+      "followup": "mature"
     },
     {
       "country": "TR",
@@ -30,7 +44,8 @@
         "groups": 5,
         "weight": "1.75",
         "signed_weight": "1.40"
-      }
+      },
+      "followup": "mature"
     },
     {
       "country": "TR",
@@ -42,7 +57,21 @@
         "weight": "1.95",
         "signed_weight": "-1.30"
       },
-      "strict": null
+      "strict": null,
+      "followup": "mature"
+    },
+    {
+      "country": "TR",
+      "kind": "clinic",
+      "name": "Clinichair",
+      "city": "İzmir",
+      "baseline": {
+        "groups": 1,
+        "weight": "0.65",
+        "signed_weight": "0.00"
+      },
+      "strict": null,
+      "followup": "early"
     },
     {
       "country": "TR",
@@ -58,7 +87,21 @@
         "groups": 6,
         "weight": "2.10",
         "signed_weight": "2.10"
-      }
+      },
+      "followup": "mature"
+    },
+    {
+      "country": "TR",
+      "kind": "surgeon",
+      "name": "Hakan Bozkurtoğlu",
+      "city": null,
+      "baseline": {
+        "groups": 1,
+        "weight": "0.65",
+        "signed_weight": "0.65"
+      },
+      "strict": null,
+      "followup": "mature"
     }
   ]
 }
